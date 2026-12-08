@@ -1774,10 +1774,6 @@ function setTheme(theme, themeButtons) {
   updateEnergyChart();
 }
 
-async function greet() {
-  greetMsgEl.textContent = await invoke("greet", { name: greetInputEl.value });
-}
-
 // ───── Pomodoro Timer ─────
 
 const pomodoroState = {
@@ -2719,7 +2715,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   const preferredTheme = localStorage.getItem(THEME_STORAGE_KEY) || "white";
   setTheme(preferredTheme, themeButtons);
 
-  await ensureCurrentDate(currentDateEl);
+  renderCurrentDate(currentDateEl);
+  ensureCurrentDate(currentDateEl);
 
   fetchAndRenderSummary();
   fetchAndRenderAppUsage();
@@ -2889,17 +2886,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (checkUpdatesBtn) {
     checkUpdatesBtn.addEventListener("click", () => {
       checkForUpdates();
-    });
-  }
-
-  greetInputEl = document.querySelector("#greet-input");
-  greetMsgEl = document.querySelector("#greet-msg");
-  const greetForm = document.querySelector("#greet-form");
-
-  if (greetForm && greetInputEl && greetMsgEl) {
-    greetForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      greet();
     });
   }
 
@@ -3174,6 +3160,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const title = event.payload.title;
     const activeWindowDisplayEl = document.getElementById("active-window-display");
     if (activeWindowDisplayEl) {
+      activeWindowDisplayEl.removeAttribute("data-i18n");
       if (title.toLowerCase().includes(app.toLowerCase())) {
         activeWindowDisplayEl.textContent = title;
       } else {
