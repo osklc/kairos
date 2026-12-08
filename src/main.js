@@ -6,10 +6,69 @@ import * as Sentry from "@sentry/browser";
 function scrubPaths(str) {
   try {
     return String(str)
-      .replace(/[A-Za-z]:\\\\[^\s\n"]*/g, '[REDACTED_PATH]')
+      .replace(/[A-Za-z]:\\[^\s\n"]*/g, '[REDACTED_PATH]')
       .replace(/\/home\/[^\s\n"]*/g, '[REDACTED_PATH]');
   } catch (e) {
     return String(str || '');
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(message, type = 'info', duration = 3500) {
+  const container = document.getElementById('toast-container');
+  if (!container || !message) return;
+
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = message;
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  closeBtn.textContent = '×';
+  closeBtn.setAttribute('aria-label', 'Close');
+
+  const removeToast = () => {
+    if (toast.parentElement) toast.remove();
+  };
+  closeBtn.addEventListener('click', removeToast);
+
+  toast.appendChild(msgSpan);
+  toast.appendChild(closeBtn);
+  container.appendChild(toast);
+
+  if (duration > 0) {
+    setTimeout(removeToast, duration);
+  }
+}
+
+async function sendNativeNotification(title, body) {
+  try {
+    await invoke('send_desktop_notification', { title, body });
+    return;
+  } catch {
+    // Fallback to browser Notification API
+  }
+  if (typeof Notification !== 'undefined') {
+    if (Notification.permission === 'granted') {
+      new Notification(title, { body });
+    } else if (Notification.permission !== 'denied') {
+      Notification.requestPermission().then(permission => {
+        if (permission === 'granted') {
+          new Notification(title, { body });
+        }
+      });
+    }
   }
 }
 
@@ -81,7 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const desc = (descEl.value || '').trim();
       const email = (emailEl.value || '').trim();
-      if (!desc) { alert('Please provide a short description of the bug.'); return; }
+      if (!desc) { showToast(translate('bugReport.emptyWarning'), 'warning'); return; }
 
       const scrubbedDesc = scrubPaths(desc);
       const scrubbedEmail = email ? email.replace(/\s+/g, '') : null;
@@ -97,16 +156,15 @@ document.addEventListener('DOMContentLoaded', () => {
       await invoke('send_manual_bug_report', { description: scrubbedDesc, email: scrubbedEmail });
 
       closeModal();
-      alert('Thanks — bug report sent.');
+      showToast(translate('bugReport.success'), 'success');
     } catch (e) {
       console.error('Failed to send manual bug report', e);
-      alert('Failed to send bug report.');
+      showToast(translate('bugReport.failed'), 'error');
     }
   });
 });
 
-let greetInputEl;
-let greetMsgEl;
+let lastTodaySummary = null;
 let activeDictionary = {};
 let translationsConfig = null;
 let activeLanguage = "en";
@@ -118,6 +176,7 @@ const THEME_STORAGE_KEY = "screen-time-theme";
 const DISABLE_PROMPT_KEY = "screen-time-disable-prompt";
 const POMO_SETTINGS_KEY = "pomodoro-settings";
 const POMO_STATS_KEY = "pomodoro-stats";
+const TODO_DISABLE_AUTOCOMPLETE_KEY = "kairos-todo-disable-autocomplete";
 const POMO_RING_CIRCUMFERENCE = 2 * Math.PI * 90; // ~565.48
 const INTERNET_TIME_ENDPOINTS = [
   "https://timeapi.io/api/Time/current/zone?timeZone=UTC",
@@ -152,13 +211,7 @@ function setUpdateStatus(message, isError = false) {
 
   if (isError) {
     const linkText = translate("update.downloadManually") || "Download Manually";
-    statusEl.innerHTML = `${message} <a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="color: var(--accent-color); text-decoration: underline; margin-left: 6px; font-weight: 600;">${linkText}</a>`;
-    // Attempt to open the latest release page automatically so the user can download manually
-    try {
-      window.open("https://github.com/osklc/kairos/releases/latest", "_blank");
-    } catch (openErr) {
-      console.warn("Could not open latest release URL automatically:", openErr);
-    }
+    statusEl.innerHTML = `${escapeHtml(message)} <a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="color: var(--accent-color); text-decoration: underline; margin-left: 6px; font-weight: 600;">${escapeHtml(linkText)}</a>`;
   } else {
     statusEl.textContent = message;
   }
@@ -183,6 +236,13 @@ function applyTranslations() {
     const key = node.getAttribute("data-i18n-placeholder");
     if (!key) return;
     node.setAttribute("placeholder", translate(key));
+  });
+
+  const titleNodes = document.querySelectorAll("[data-i18n-title]");
+  titleNodes.forEach((node) => {
+    const key = node.getAttribute("data-i18n-title");
+    if (!key) return;
+    node.setAttribute("title", translate(key));
   });
 }
 
@@ -266,7 +326,7 @@ function saveDailyGoalSettings(settings) {
 function checkDailyGoalNotification(goal, currentSeconds, totalGoalSeconds) {
   if (!goal.notifyOnExceed || dailyGoalNotifiedToday) return;
 
-  const todayKey = `daily_goal_notified_${new Date().toISOString().slice(0, 10)}`;
+  const todayKey = `daily_goal_notified_${getTodayKey()}`;
   if (localStorage.getItem(todayKey)) {
     dailyGoalNotifiedToday = true;
     return;
@@ -278,16 +338,7 @@ function checkDailyGoalNotification(goal, currentSeconds, totalGoalSeconds) {
 
     const title = translate("goal.notificationTitle");
     const body = translate("goal.notificationBody");
-
-    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-      new Notification(title, { body });
-    } else if (typeof Notification !== "undefined" && Notification.permission !== "denied") {
-      Notification.requestPermission().then(permission => {
-        if (permission === "granted") {
-          new Notification(title, { body });
-        }
-      });
-    }
+    sendNativeNotification(title, body);
   }
 }
 
@@ -396,13 +447,14 @@ function initDailyGoalSettingsUI() {
 
 function renderIdealTimeBar(summary) {
   const widgetEl = document.getElementById("ideal-time-widget");
-  const fillProdEl = document.getElementById("ideal-time-fill-productive");
-  const fillNeutEl = document.getElementById("ideal-time-fill-neutral");
-  const fillDistEl = document.getElementById("ideal-time-fill-distracting");
+  const smoothBarEl = document.getElementById("ideal-time-bar-smooth");
   const ratioTextEl = document.getElementById("ideal-time-ratio-text");
   const guideTextEl = document.getElementById("ideal-time-guide-text");
+  const legendProdEl = document.getElementById("ideal-legend-prod");
+  const legendNeutEl = document.getElementById("ideal-legend-neut");
+  const legendDistEl = document.getElementById("ideal-legend-dist");
 
-  if (!widgetEl || !fillProdEl || !fillNeutEl || !fillDistEl || !ratioTextEl || !guideTextEl) return;
+  if (!widgetEl || !smoothBarEl || !ratioTextEl || !guideTextEl) return;
 
   const total = summary?.total_screen_time_seconds || 0;
   const prod = summary?.productive_time_seconds || 0;
@@ -410,11 +462,12 @@ function renderIdealTimeBar(summary) {
   const neutral = Math.max(0, total - prod - dist);
 
   if (total === 0) {
-    fillProdEl.style.width = "0%";
-    fillNeutEl.style.width = "0%";
-    fillDistEl.style.width = "0%";
-    ratioTextEl.textContent = "0% Productive";
+    smoothBarEl.style.background = "var(--field-bg)";
+    ratioTextEl.textContent = `0% ${translate("daily.productive")}`;
     guideTextEl.textContent = translate("idealTime.onTrack");
+    if (legendProdEl) legendProdEl.textContent = "0%";
+    if (legendNeutEl) legendNeutEl.textContent = "0%";
+    if (legendDistEl) legendDistEl.textContent = "0%";
     return;
   }
 
@@ -422,9 +475,46 @@ function renderIdealTimeBar(summary) {
   const neutPct = Math.round((neutral / total) * 100);
   const distPct = Math.max(0, 100 - prodPct - neutPct);
 
-  fillProdEl.style.width = `${prodPct}%`;
-  fillNeutEl.style.width = `${neutPct}%`;
-  fillDistEl.style.width = `${distPct}%`;
+  if (legendProdEl) legendProdEl.textContent = `${prodPct}%`;
+  if (legendNeutEl) legendNeutEl.textContent = `${neutPct}%`;
+  if (legendDistEl) legendDistEl.textContent = `${distPct}%`;
+
+  // Smooth gradient transition between Green -> Gray -> Red
+  const cProd = "#4CAF50";
+  const cNeut = "#9E9E9E";
+  const cDist = "#EF5350";
+
+  const activeSegments = [
+    { pct: prodPct, color: cProd },
+    { pct: neutPct, color: cNeut },
+    { pct: distPct, color: cDist },
+  ].filter(s => s.pct > 0);
+
+  if (activeSegments.length === 1) {
+    smoothBarEl.style.background = activeSegments[0].color;
+  } else {
+    const stops = [];
+    let cursor = 0;
+    const blendHalf = 4;
+    activeSegments.forEach((seg, idx) => {
+      const start = cursor;
+      const end = idx === activeSegments.length - 1 ? 100 : cursor + seg.pct;
+      if (idx === 0) {
+        stops.push(`${seg.color} 0%`);
+        stops.push(`${seg.color} ${Math.max(0, end - blendHalf)}%`);
+      } else if (idx === activeSegments.length - 1) {
+        stops.push(`${seg.color} ${Math.min(100, start + blendHalf)}%`);
+        stops.push(`${seg.color} 100%`);
+      } else {
+        const sPos = Math.min(100, start + blendHalf);
+        const ePos = Math.max(sPos, end - blendHalf);
+        stops.push(`${seg.color} ${sPos}%`);
+        stops.push(`${seg.color} ${ePos}%`);
+      }
+      cursor = end;
+    });
+    smoothBarEl.style.background = `linear-gradient(90deg, ${stops.join(", ")})`;
+  }
 
   ratioTextEl.textContent = `${prodPct}% ${translate("daily.productive")}`;
 
@@ -476,6 +566,7 @@ async function populateAppLimitSelect() {
   const selectEl = document.getElementById("app-limit-select");
   if (!selectEl) return;
 
+  const prevValue = selectEl.value;
   try {
     const apps = await invoke("get_all_apps");
     selectEl.innerHTML = "";
@@ -490,6 +581,9 @@ async function populateAppLimitSelect() {
       const opt = document.createElement("option");
       opt.value = app.app_name;
       opt.textContent = app.app_name;
+      if (prevValue && app.app_name === prevValue) {
+        opt.selected = true;
+      }
       selectEl.appendChild(opt);
     });
   } catch (err) {
@@ -502,17 +596,31 @@ async function renderAppLimitsList() {
   if (!container) return;
 
   try {
-    const limits = await invoke("get_app_limits");
+    const [limits, usages] = await Promise.all([
+      invoke("get_app_limits"),
+      invoke("get_app_usage").catch(() => []),
+    ]);
     container.innerHTML = "";
 
     if (!limits || limits.length === 0) {
-      container.innerHTML = `<p style="color: var(--text-muted); font-size: 0.88rem;">${translate("appLimits.noLimits")}</p>`;
+      container.innerHTML = `<p style="color: var(--text-muted); font-size: 0.88rem;">${escapeHtml(translate("appLimits.noLimits"))}</p>`;
       return;
     }
 
+    const usageMap = new Map((usages || []).map(u => [u.app_name, u.duration_seconds || 0]));
+
     limits.forEach(limit => {
+      const usedSec = usageMap.get(limit.app_name) || 0;
+      const maxSec = limit.max_minutes * 60;
+      const pct = maxSec > 0 ? Math.min(100, Math.round((usedSec / maxSec) * 100)) : 0;
+      const isOver = usedSec >= maxSec && maxSec > 0;
+      const isNear = !isOver && pct >= 80;
+
       const item = document.createElement("div");
       item.className = "app-limit-item";
+
+      const topRow = document.createElement("div");
+      topRow.className = "app-limit-item-top";
 
       const info = document.createElement("div");
       info.className = "app-limit-info";
@@ -523,17 +631,27 @@ async function renderAppLimitsList() {
 
       const time = document.createElement("span");
       time.className = "app-limit-time";
-      time.textContent = `${limit.max_minutes}m / day`;
+      const usedLabel = formatDuration(usedSec);
+      const limitLabel = formatDuration(maxSec);
+      time.textContent = `${usedLabel} / ${limitLabel}`;
 
       info.appendChild(name);
       info.appendChild(time);
+
+      if (isOver) {
+        const exceededPill = document.createElement("span");
+        exceededPill.className = "app-limit-exceeded-pill";
+        exceededPill.textContent = translate("appLimits.exceededBadge");
+        info.appendChild(exceededPill);
+      }
 
       const actions = document.createElement("div");
       actions.className = "app-limit-actions";
 
       const delBtn = document.createElement("button");
+      delBtn.type = "button";
       delBtn.className = "btn-delete-limit";
-      delBtn.textContent = translate("common.close");
+      delBtn.textContent = translate("common.remove");
       delBtn.addEventListener("click", async () => {
         try {
           await invoke("delete_app_limit", { appName: limit.app_name });
@@ -544,8 +662,18 @@ async function renderAppLimitsList() {
       });
 
       actions.appendChild(delBtn);
-      item.appendChild(info);
-      item.appendChild(actions);
+      topRow.appendChild(info);
+      topRow.appendChild(actions);
+
+      const track = document.createElement("div");
+      track.className = "app-limit-progress-track";
+      const fill = document.createElement("div");
+      fill.className = `app-limit-progress-fill${isOver ? " over-limit" : isNear ? " near-limit" : ""}`;
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+
+      item.appendChild(topRow);
+      item.appendChild(track);
       container.appendChild(item);
     });
   } catch (err) {
@@ -564,7 +692,7 @@ async function checkAppLimitsExceeded() {
     const usageMap = new Map();
     usages.forEach(u => usageMap.set(u.app_name, u.duration_seconds));
 
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = getTodayKey();
 
     for (const limit of limits) {
       const durationSec = usageMap.get(limit.app_name) || 0;
@@ -578,21 +706,102 @@ async function checkAppLimitsExceeded() {
           const title = translate("appLimits.exceededNotifyTitle");
           const bodyTemplate = translate("appLimits.exceededNotifyBody");
           const body = bodyTemplate.replace("{app}", limit.app_name);
-
-          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-            new Notification(title, { body });
-          } else if (typeof Notification !== "undefined" && Notification.permission !== "denied") {
-            Notification.requestPermission().then(permission => {
-              if (permission === "granted") {
-                new Notification(title, { body });
-              }
-            });
-          }
+          sendNativeNotification(title, body);
         }
       }
     }
   } catch (err) {
     console.error("Failed to check app limits:", err);
+  }
+}
+
+async function fetchAndRenderPendingReviews() {
+  const bannerEl = document.getElementById("pending-reviews-banner");
+  const listEl = document.getElementById("pending-reviews-list");
+  if (!bannerEl || !listEl) return;
+
+  try {
+    const reviews = await invoke("get_pending_reviews");
+    if (!reviews || reviews.length === 0) {
+      bannerEl.style.display = "none";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    bannerEl.style.display = "block";
+    listEl.innerHTML = "";
+
+    reviews.slice(0, 5).forEach(rev => {
+      const row = document.createElement("div");
+      row.className = "pending-review-row";
+
+      const meta = document.createElement("div");
+      meta.className = "pending-review-meta";
+
+      const title = document.createElement("span");
+      title.className = "pending-review-title";
+      title.textContent = rev.window_title || rev.app_name;
+      title.title = rev.window_title || rev.app_name;
+
+      const sub = document.createElement("span");
+      sub.className = "pending-review-sub";
+      sub.textContent = `${rev.app_name} • ${formatDuration(rev.duration_seconds)}`;
+
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const actions = document.createElement("div");
+      actions.className = "pending-review-actions";
+
+      const choices = [
+        { cat: "productive", cls: "btn-small btn-productive", label: translate("categories.productive") },
+        { cat: "neutral", cls: "btn-small btn-neutral", label: translate("categories.neutral") },
+        { cat: "distracting", cls: "btn-small btn-distracting", label: translate("categories.distracting") },
+      ];
+
+      choices.forEach(c => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = c.cls;
+        btn.textContent = c.label;
+        btn.addEventListener("click", async () => {
+          try {
+            await invoke("resolve_review", { id: rev.id, category: c.cat });
+            await fetchAndRenderSummary();
+            if (typeof renderDailyPieChart === "function") {
+              renderDailyPieChart();
+            }
+          } catch (err) {
+            console.error("Failed to resolve review:", err);
+          }
+        });
+        actions.appendChild(btn);
+      });
+
+      row.appendChild(meta);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  } catch (err) {
+    console.error("Failed to fetch pending reviews:", err);
+  }
+}
+
+async function fetchAndRenderStreaks() {
+  const dailyEl = document.getElementById("stat-daily-streak");
+  const focusEl = document.getElementById("stat-best-focus");
+  if (!dailyEl && !focusEl) return;
+
+  try {
+    const streak = await invoke("get_productivity_streak");
+    if (dailyEl) {
+      dailyEl.textContent = `${streak.daily_streak_days || 0} ${translate("overview.streakDays")}`;
+    }
+    if (focusEl) {
+      focusEl.textContent = formatDuration((streak.best_focus_minutes_today || 0) * 60);
+    }
+  } catch (err) {
+    console.error("Failed to fetch productivity streak:", err);
   }
 }
 
@@ -607,9 +816,11 @@ async function fetchAndRenderSummary() {
 
   try {
     const summary = await invoke("get_today_summary");
+    lastTodaySummary = summary;
     statTotalEl.textContent = formatDuration(summary.total_screen_time_seconds);
     statProdEl.textContent = formatDuration(summary.productive_time_seconds);
     statDistEl.textContent = formatDuration(summary.distracting_time_seconds);
+    statLongestEl.textContent = formatDuration(summary.longest_session_seconds);
 
     // Break count comes from Pomodoro
     const pomoStats = loadPomodoroStats();
@@ -617,7 +828,10 @@ async function fetchAndRenderSummary() {
 
     updateDailyGoalWidget(summary);
     renderIdealTimeBar(summary);
+    renderEcoOpportunityCost(summary);
     checkAppLimitsExceeded();
+    fetchAndRenderStreaks();
+    fetchAndRenderPendingReviews();
   } catch (err) {
     console.error("Failed to fetch summary:", err);
   }
@@ -645,7 +859,9 @@ function updateMementoMoriWidget() {
   const hoursLeft = Math.floor(timeLeftMs / (1000 * 60 * 60));
   const minutesLeft = Math.floor((timeLeftMs % (1000 * 60 * 60)) / (1000 * 60));
 
-  timeEl.textContent = `${hoursLeft}h ${minutesLeft}m`;
+  const hLabel = translate("duration.hours");
+  const mLabel = translate("duration.minutes");
+  timeEl.textContent = `${hoursLeft}${hLabel} ${minutesLeft}${mLabel}`;
   barEl.style.width = `${percentageElapsed}%`;
 }
 
@@ -656,59 +872,138 @@ function initMementoMoriWidget() {
   setInterval(updateMementoMoriWidget, 1000);
 }
 
+let settingsAllApps = [];
+let settingsAppSearch = "";
+let settingsAppFilter = "all";
+let isSettingsFilterInitialized = false;
+
+function initSettingsClassificationFilters() {
+  if (isSettingsFilterInitialized) return;
+  isSettingsFilterInitialized = true;
+
+  const searchInput = document.getElementById("settings-app-search");
+  const clearBtn = document.getElementById("settings-app-search-clear");
+  const filterBtns = document.querySelectorAll(".settings-cat-filter-btn");
+
+  if (searchInput) {
+    searchInput.addEventListener("input", (e) => {
+      settingsAppSearch = e.target.value.trim().toLowerCase();
+      if (clearBtn) {
+        clearBtn.style.display = settingsAppSearch.length > 0 ? "block" : "none";
+      }
+      renderSettingsAppCategories();
+    });
+  }
+
+  if (clearBtn && searchInput) {
+    clearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      settingsAppSearch = "";
+      clearBtn.style.display = "none";
+      searchInput.focus();
+      renderSettingsAppCategories();
+    });
+  }
+
+  filterBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      filterBtns.forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      settingsAppFilter = btn.getAttribute("data-cat-filter") || "all";
+      renderSettingsAppCategories();
+    });
+  });
+}
+
+function renderSettingsAppCategories() {
+  const listEl = document.getElementById("app-category-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  if (!settingsAllApps || settingsAllApps.length === 0) {
+    listEl.innerHTML = `<p style='text-align:center; color: var(--text-muted); padding: 10px;'>${escapeHtml(translate("settings.noApps"))}</p>`;
+    return;
+  }
+
+  const filtered = settingsAllApps.filter(app => {
+    const cat = app.category || "uncategorized";
+    const matchesFilter = settingsAppFilter === "all" || cat === settingsAppFilter;
+    const matchesSearch = !settingsAppSearch || app.app_name.toLowerCase().includes(settingsAppSearch);
+    return matchesFilter && matchesSearch;
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<p style='text-align:center; color: var(--text-muted); padding: 10px;'>${escapeHtml(translate("settings.noMatchingApps"))}</p>`;
+    return;
+  }
+
+  filtered.forEach(app => {
+    const itemEl = document.createElement("div");
+    itemEl.className = "app-category-item";
+
+    const infoEl = document.createElement("div");
+    infoEl.className = "app-category-item-info";
+
+    const dotEl = document.createElement("span");
+    dotEl.className = `app-category-dot cat-${app.category || "uncategorized"}`;
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "app-category-item-name";
+    nameEl.textContent = app.app_name;
+    nameEl.title = app.app_name;
+
+    infoEl.appendChild(dotEl);
+    infoEl.appendChild(nameEl);
+
+    const selectEl = document.createElement("select");
+    const options = [
+      { value: "uncategorized", label: translate("categories.uncategorized") },
+      { value: "productive", label: translate("categories.productive") },
+      { value: "neutral", label: translate("categories.neutral") },
+      { value: "distracting", label: translate("categories.distracting") }
+    ];
+
+    options.forEach(opt => {
+      const optionEl = document.createElement("option");
+      optionEl.value = opt.value;
+      optionEl.textContent = opt.label;
+      if (app.category === opt.value) {
+        optionEl.selected = true;
+      }
+      selectEl.appendChild(optionEl);
+    });
+
+    selectEl.addEventListener("change", async (e) => {
+      const newCategory = e.target.value;
+      try {
+        await invoke("set_app_category", { appName: app.app_name, category: newCategory });
+        app.category = newCategory;
+        appCategoryMap.set(app.app_name, newCategory);
+        dotEl.className = `app-category-dot cat-${newCategory}`;
+        fetchAndRenderSummary();
+        renderDailyPieChart();
+        fetchAndRenderAppUsage();
+      } catch (err) {
+        console.error("Failed to update category:", err);
+      }
+    });
+
+    itemEl.appendChild(infoEl);
+    itemEl.appendChild(selectEl);
+    listEl.appendChild(itemEl);
+  });
+}
+
 async function loadAppCategories() {
+  initSettingsClassificationFilters();
   const listEl = document.getElementById("app-category-list");
   if (!listEl) return;
 
   try {
     const apps = await invoke("get_all_apps");
-    listEl.innerHTML = "";
-
-    if (apps.length === 0) {
-      listEl.innerHTML = `<p style='text-align:center; color: var(--text-muted); padding: 10px;'>${translate("settings.noApps")}</p>`;
-      return;
-    }
-
-    apps.forEach(app => {
-      const itemEl = document.createElement("div");
-      itemEl.className = "app-category-item";
-
-      const nameEl = document.createElement("span");
-      nameEl.textContent = app.app_name;
-
-      const selectEl = document.createElement("select");
-      const options = [
-        { value: "uncategorized", label: translate("categories.uncategorized") },
-        { value: "productive", label: translate("categories.productive") },
-        { value: "neutral", label: translate("categories.neutral") },
-        { value: "distracting", label: translate("categories.distracting") }
-      ];
-
-      options.forEach(opt => {
-        const optionEl = document.createElement("option");
-        optionEl.value = opt.value;
-        optionEl.textContent = opt.label;
-        if (app.category === opt.value) {
-          optionEl.selected = true;
-        }
-        selectEl.appendChild(optionEl);
-      });
-
-      selectEl.addEventListener("change", async (e) => {
-        const newCategory = e.target.value;
-        try {
-          await invoke("set_app_category", { appName: app.app_name, category: newCategory });
-          fetchAndRenderSummary();
-          renderDailyPieChart();
-        } catch (err) {
-          console.error("Failed to update category:", err);
-        }
-      });
-
-      itemEl.appendChild(nameEl);
-      itemEl.appendChild(selectEl);
-      listEl.appendChild(itemEl);
-    });
+    settingsAllApps = apps || [];
+    appCategoryMap = new Map(settingsAllApps.map(a => [a.app_name, a.category]));
+    renderSettingsAppCategories();
   } catch (err) {
     console.error("Failed to load apps:", err);
   }
@@ -868,28 +1163,28 @@ function renderAppUsageList() {
       <div class="app-item-main">
         <div class="app-item-identity">
           <span class="app-rank-badge ${rankClass}">#${originalRank}</span>
-          <div class="app-avatar cat-${category}">
-            <span>${initials}</span>
+          <div class="app-avatar cat-${escapeHtml(category)}">
+            <span>${escapeHtml(initials)}</span>
           </div>
           <div class="app-meta">
-            <span class="app-name" title="${item.app_name}">${item.app_name}</span>
+            <span class="app-name" title="${escapeHtml(item.app_name)}">${escapeHtml(item.app_name)}</span>
             <div class="app-cat-badge-container">
-              <select class="app-cat-select cat-${category}" data-app="${item.app_name}">
-                <option value="productive" ${category === "productive" ? "selected" : ""}>${translate("categories.productive")}</option>
-                <option value="neutral" ${category === "neutral" ? "selected" : ""}>${translate("categories.neutral")}</option>
-                <option value="distracting" ${category === "distracting" ? "selected" : ""}>${translate("categories.distracting")}</option>
-                <option value="uncategorized" ${category === "uncategorized" ? "selected" : ""}>${translate("categories.uncategorized")}</option>
+              <select class="app-cat-select cat-${escapeHtml(category)}" data-app="${escapeHtml(item.app_name)}">
+                <option value="productive" ${category === "productive" ? "selected" : ""}>${escapeHtml(translate("categories.productive"))}</option>
+                <option value="neutral" ${category === "neutral" ? "selected" : ""}>${escapeHtml(translate("categories.neutral"))}</option>
+                <option value="distracting" ${category === "distracting" ? "selected" : ""}>${escapeHtml(translate("categories.distracting"))}</option>
+                <option value="uncategorized" ${category === "uncategorized" ? "selected" : ""}>${escapeHtml(translate("categories.uncategorized"))}</option>
               </select>
             </div>
           </div>
         </div>
         <div class="app-item-metrics">
-          <span class="app-duration-val">${formatDuration(duration)}</span>
+          <span class="app-duration-val">${escapeHtml(formatDuration(duration))}</span>
           <span class="app-percent-val">${percentage}%</span>
         </div>
       </div>
       <div class="app-progress-track">
-        <div class="app-progress-fill cat-${category}" style="width: ${Math.min(100, percentage)}%;"></div>
+        <div class="app-progress-fill cat-${escapeHtml(category)}" style="width: ${Math.min(100, percentage)}%;"></div>
       </div>
     `;
 
@@ -1094,9 +1389,10 @@ function renderDailyEnergyTotalChart() {
     const now = new Date();
 
     if (energyPeriod === "weekly") {
+      const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0, Sunday = 6
       for (let i = 11; i >= 0; i--) {
         const startOfWeek = new Date(now);
-        startOfWeek.setDate(now.getDate() - now.getDay() - i * 7 + 1); // Monday of that week
+        startOfWeek.setDate(now.getDate() - dayOfWeek - i * 7);
         let weekTotal = 0;
         for (let d = 0; d < 7; d++) {
           const tempDate = new Date(startOfWeek);
@@ -1439,8 +1735,12 @@ function setLanguage(languageCode, pageTitleEl, pageTitleKeys, currentDateEl) {
   // Refresh dynamic content
   fetchAndRenderSummary();
   fetchAndRenderAppUsage();
+  updateMementoMoriWidget();
+  updatePomodoroUI();
+  if (typeof window._renderTodos === "function") window._renderTodos();
   if (document.querySelector("#page-settings")?.classList.contains("active")) {
     loadAppCategories();
+    renderAppLimitsList();
   }
   if (document.querySelector("#page-eco")?.classList.contains("active")) {
     renderEcoReceipt();
@@ -1487,11 +1787,14 @@ const pomodoroState = {
   timeRemaining: 25 * 60,
   totalDuration: 25 * 60,
   intervalId: null,
+  lastTickMs: 0,
   settings: {
     focusDuration: 25,
     shortBreakDuration: 5,
     longBreakDuration: 15,
     longBreakAfter: 4,
+    soundVolume: 70,
+    autoPauseOnDistracting: true,
   },
 };
 
@@ -1672,7 +1975,7 @@ function updateEnergyUI() {
   const deviceTypeEl = document.getElementById("energy-device-type");
   if (rangeEl) {
     const center = Math.round(energyState.instantWatts || energyState.avgWatts || 0);
-    const min = center - 5;
+    const min = Math.max(0, center - 5);
     const max = center + 5;
     rangeEl.textContent = `${min}W - ${max}W`;
   }
@@ -1863,6 +2166,42 @@ function calculateEcoEquivalents(kwh) {
   };
 }
 
+function renderEcoOpportunityCost(summary = lastTodaySummary) {
+  const subtitleEl = document.getElementById("eco-opportunity-subtitle");
+  const listEl = document.getElementById("eco-opportunity-list");
+  if (!subtitleEl || !listEl) return;
+
+  const distSeconds = summary?.distracting_time_seconds || 0;
+  const distMinutes = Math.floor(distSeconds / 60);
+
+  listEl.innerHTML = "";
+  if (distMinutes <= 0) {
+    subtitleEl.textContent = translate("eco.opportunityZero");
+    return;
+  }
+
+  subtitleEl.textContent = translate("eco.opportunitySubtitle").replace("{time}", formatDuration(distSeconds));
+
+  const items = [
+    { icon: "📖", text: translate("eco.oppPages").replace("{val}", String(Math.max(1, Math.round(distMinutes / 2)))) },
+    { icon: "🚶", text: translate("eco.oppWalk").replace("{val}", (distMinutes / 10).toFixed(1)) },
+    { icon: "🍅", text: translate("eco.oppPomodoro").replace("{val}", (distMinutes / 25).toFixed(1)) },
+    { icon: "🧠", text: translate("eco.oppVocab").replace("{val}", String(Math.max(1, Math.round(distMinutes * 1.5)))) },
+  ];
+
+  items.forEach(item => {
+    const li = document.createElement("li");
+    li.className = "eco-opportunity-item";
+    const iconSpan = document.createElement("span");
+    iconSpan.textContent = item.icon;
+    const textSpan = document.createElement("span");
+    textSpan.textContent = item.text;
+    li.appendChild(iconSpan);
+    li.appendChild(textSpan);
+    listEl.appendChild(li);
+  });
+}
+
 function renderEcoReceipt() {
   const { totalKwh, dayCount, dailyAvgKwh } = getEcoEnergyData(ecoPeriod);
   const equiv = calculateEcoEquivalents(totalKwh);
@@ -1937,6 +2276,7 @@ function renderEcoReceipt() {
       stampEl.classList.add("eco-aware");
     }
   }
+  renderEcoOpportunityCost();
 }
 
 function copyReceiptToClipboard() {
@@ -2012,6 +2352,14 @@ function loadPomodoroSettings() {
       Object.assign(pomodoroState.settings, JSON.parse(saved));
     }
   } catch { /* use defaults */ }
+
+  if (!pomodoroState.isRunning && !pomodoroState.isPaused) {
+    pomodoroState.totalDuration = pomodoroState.settings.focusDuration * 60;
+    pomodoroState.timeRemaining = pomodoroState.totalDuration;
+  }
+  if (typeof pomoSounds?.setMasterVolume === "function") {
+    pomoSounds.setMasterVolume((pomodoroState.settings.soundVolume ?? 70) / 100);
+  }
 }
 
 function savePomodoroSettings() {
@@ -2054,10 +2402,10 @@ const pomoSounds = (() => {
     return ctx;
   }
 
-  function createSound(filePath, volume = 0.6) {
+  function createSound(filePath, baseVolume = 0.6) {
     const sound = {
       buffer: null,
-      volume,
+      volume: baseVolume,
 
       async preload() {
         try {
@@ -2078,11 +2426,13 @@ const pomoSounds = (() => {
       play() {
         try {
           const ctx = resumeCtx();
+          const effectiveVol = Math.max(0, Math.min(1, this.volume * masterVolume));
+          if (effectiveVol <= 0.001) return;
 
           if (!this.buffer) {
             // Fallback to HTML5 Audio if buffer not ready yet
             const fallback = new Audio(filePath);
-            fallback.volume = this.volume;
+            fallback.volume = effectiveVol;
             fallback.play().catch(err => console.warn(`[pomoSounds] fallback play failed:`, err));
             return;
           }
@@ -2091,7 +2441,7 @@ const pomoSounds = (() => {
           source.buffer = this.buffer;
 
           const gainNode = ctx.createGain();
-          gainNode.gain.setValueAtTime(this.volume, ctx.currentTime);
+          gainNode.gain.setValueAtTime(effectiveVol, ctx.currentTime);
 
           source.connect(gainNode);
           gainNode.connect(ctx.destination);
@@ -2104,23 +2454,35 @@ const pomoSounds = (() => {
     return sound;
   }
 
+  let masterVolume = 0.7;
+
+  function setMasterVolume(vol0to1) {
+    masterVolume = Math.max(0, Math.min(1, Number(vol0to1) || 0));
+  }
+
   const sounds = {
-    start:             createSound('assets/sound-effect/start.wav',              0.65),
-    pauseReset:        createSound('assets/sound-effect/pause-reset.wav',        0.55),
-    focusEnd:          createSound('assets/sound-effect/focus-end.wav',          0.70),
-    breakEnd:          createSound('assets/sound-effect/break-end.wav',          0.70),
-    dailyGoalAchieved: createSound('assets/sound-effect/daily-goal-achieved.wav', 0.75),
+    start:             createSound('assets/sound-effect/start.wav',              0.85),
+    pauseReset:        createSound('assets/sound-effect/pause-reset.wav',        0.75),
+    focusEnd:          createSound('assets/sound-effect/focus-end.wav',          0.95),
+    breakEnd:          createSound('assets/sound-effect/break-end.wav',          0.95),
+    dailyGoalAchieved: createSound('assets/sound-effect/daily-goal-achieved.wav', 1.0),
   };
 
   async function preloadAll() {
     await Promise.allSettled(Object.values(sounds).map(s => s.preload()));
   }
 
-  return { preloadAll, ...sounds };
+  return { preloadAll, setMasterVolume, ...sounds };
 })();
 
 // Begin preloading all Pomodoro sounds immediately (non-blocking)
 pomoSounds.preloadAll();
+
+function updatePomodoroWarning() {
+  const warningEl = document.getElementById("pomo-duration-warning");
+  if (!warningEl) return;
+  warningEl.style.display = pomodoroState.settings.focusDuration < 15 ? "block" : "none";
+}
 
 function updatePomodoroUI() {
   const timeEl = document.getElementById("pomo-time");
@@ -2128,6 +2490,7 @@ function updatePomodoroUI() {
   const ringEl = document.getElementById("pomo-ring");
   const startBtn = document.getElementById("pomo-start");
   const pauseBtn = document.getElementById("pomo-pause");
+  const skipBtn = document.getElementById("pomo-skip");
   const sessionsEl = document.getElementById("pomo-sessions");
   const focusTimeEl = document.getElementById("pomo-focus-time");
   const breaksEl = document.getElementById("pomo-breaks");
@@ -2168,11 +2531,17 @@ function updatePomodoroUI() {
     } else {
       startBtn.style.display = "inline-block";
       pauseBtn.style.display = "none";
-      if (pomodoroState.isPaused) {
-        startBtn.textContent = translate("pomodoro.start");
-      }
+      startBtn.textContent = pomodoroState.isPaused
+        ? translate("pomodoro.resume")
+        : translate("pomodoro.start");
     }
   }
+
+  if (skipBtn) {
+    skipBtn.style.display = pomodoroState.mode !== "focus" ? "inline-block" : "none";
+  }
+
+  updatePomodoroWarning();
 
   const stats = loadPomodoroStats();
   if (sessionsEl) sessionsEl.textContent = stats.sessionsCompleted;
@@ -2185,11 +2554,19 @@ function applyPomodoroSettingsToUI() {
   const shortDurEl = document.getElementById("pomo-short-dur");
   const longDurEl = document.getElementById("pomo-long-dur");
   const longAfterEl = document.getElementById("pomo-long-after");
+  const volSlider = document.getElementById("pomo-volume-slider");
+  const volVal = document.getElementById("pomo-volume-val");
+  const autoPauseEl = document.getElementById("pomo-autopause-toggle");
 
   if (focusDurEl) focusDurEl.value = pomodoroState.settings.focusDuration;
   if (shortDurEl) shortDurEl.value = pomodoroState.settings.shortBreakDuration;
   if (longDurEl) longDurEl.value = pomodoroState.settings.longBreakDuration;
   if (longAfterEl) longAfterEl.value = pomodoroState.settings.longBreakAfter;
+  const vol = pomodoroState.settings.soundVolume ?? 70;
+  if (volSlider) volSlider.value = vol;
+  if (volVal) volVal.textContent = `${vol}%`;
+  if (autoPauseEl) autoPauseEl.checked = pomodoroState.settings.autoPauseOnDistracting !== false;
+  updatePomodoroWarning();
 }
 
 function startPomodoro() {
@@ -2209,11 +2586,22 @@ function startPomodoro() {
 
   pomodoroState.isRunning = true;
   pomodoroState.isPaused = false;
+  pomodoroState.lastTickMs = Date.now();
 
   // Play start sound (covers both fresh-start and resume-from-pause)
   pomoSounds.start.play();
 
   pomodoroState.intervalId = setInterval(() => {
+    const nowMs = Date.now();
+    // Drift guard: if system slept / suspended for >15s, auto-pause instead of losing timer accuracy
+    if (pomodoroState.lastTickMs > 0 && nowMs - pomodoroState.lastTickMs > 15000) {
+      pomodoroState.lastTickMs = nowMs;
+      pausePomodoro();
+      showToast(translate("pomodoro.sleepPausedToast"), "info", 5000);
+      return;
+    }
+    pomodoroState.lastTickMs = nowMs;
+
     pomodoroState.timeRemaining--;
 
     if (pomodoroState.timeRemaining <= 0) {
@@ -2236,6 +2624,19 @@ function pausePomodoro() {
   pomodoroState.isPaused = true;
   clearInterval(pomodoroState.intervalId);
   pomodoroState.intervalId = null;
+  pomoSounds.pauseReset.play();
+  updatePomodoroUI();
+}
+
+function skipPomodoroBreak() {
+  if (pomodoroState.mode === "focus") return;
+  clearInterval(pomodoroState.intervalId);
+  pomodoroState.intervalId = null;
+  pomodoroState.isRunning = false;
+  pomodoroState.isPaused = false;
+  pomodoroState.mode = "focus";
+  pomodoroState.totalDuration = pomodoroState.settings.focusDuration * 60;
+  pomodoroState.timeRemaining = pomodoroState.totalDuration;
   pomoSounds.pauseReset.play();
   updatePomodoroUI();
 }
@@ -2342,8 +2743,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     } else if (pageId === "page-eco") {
       renderEcoReceipt();
     } else if (pageId === "page-settings") {
-      loadAppCategories();
-      populateAppLimitSelect();
       renderAppLimitsList();
     } else if (pageId === "page-daily") {
       if (screenTimePeriod === "daily") {
@@ -2404,10 +2803,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
       if (pageKey === "settings") {
         loadAppCategories();
+        populateAppLimitSelect();
+        renderAppLimitsList();
       } else if (pageKey === "apps") {
         fetchAndRenderAppUsage();
       } else if (pageKey === "daily") {
         fetchAndRenderDailyStats();
+        renderDailyEnergyTotalChart();
+        renderDailyPieChart();
       } else if (pageKey === "energy") {
         loadEnergySettings();
         updateEnergyUI();
@@ -2417,6 +2820,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         loadPomodoroSettings();
         applyPomodoroSettingsToUI();
         updatePomodoroUI();
+      } else if (pageKey === "sounds") {
+        const visCanvas = document.getElementById("sound-visualizer");
+        if (visCanvas && visCanvas.offsetWidth > 0) {
+          visCanvas.width = visCanvas.offsetWidth;
+          visCanvas.height = visCanvas.offsetHeight;
+        }
       }
 
       updatePageTitle(pageTitleEl, pageTitleKeys);
@@ -2439,10 +2848,26 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   const disablePromptToggleEl = document.querySelector("#disable-prompt-toggle");
   if (disablePromptToggleEl) {
-    const isPromptDisabled = localStorage.getItem(DISABLE_PROMPT_KEY) === "true";
+    let isPromptDisabled = localStorage.getItem(DISABLE_PROMPT_KEY) === "true";
+    try {
+      const dbSetting = await invoke("get_setting", { key: "enable_classification_popup" });
+      if (dbSetting === "false" || dbSetting === "true") {
+        isPromptDisabled = dbSetting === "false";
+        localStorage.setItem(DISABLE_PROMPT_KEY, String(isPromptDisabled));
+      }
+    } catch { /* fallback to localStorage */ }
     disablePromptToggleEl.checked = isPromptDisabled;
-    disablePromptToggleEl.addEventListener("change", (e) => {
-      localStorage.setItem(DISABLE_PROMPT_KEY, e.target.checked);
+    disablePromptToggleEl.addEventListener("change", async (e) => {
+      const disabled = e.target.checked;
+      localStorage.setItem(DISABLE_PROMPT_KEY, String(disabled));
+      try {
+        await invoke("set_setting", {
+          key: "enable_classification_popup",
+          value: String(!disabled),
+        });
+      } catch (err) {
+        console.error("Failed to sync enable_classification_popup:", err);
+      }
     });
   }
 
@@ -2482,6 +2907,40 @@ window.addEventListener("DOMContentLoaded", async () => {
   const todoForm = document.getElementById("todo-form");
   const todoInput = document.getElementById("todo-input");
   const todoList = document.getElementById("todo-list");
+  const todoProgressEl = document.getElementById("todo-progress-text");
+  const todoEmptyEl = document.getElementById("todo-empty-state");
+  const todoClearBtn = document.getElementById("todo-clear-completed");
+  const todoFilterBtns = document.querySelectorAll(".todo-filter-btn");
+  const todoDisableAutoEl = document.getElementById("todo-disable-autocomplete");
+  let currentTodoFilter = "all";
+
+  function applyTodoAutocompleteSetting(disabled) {
+    if (!todoInput) return;
+    if (disabled) {
+      todoInput.setAttribute("autocomplete", "off");
+      todoInput.setAttribute("autocorrect", "off");
+      todoInput.setAttribute("autocapitalize", "off");
+      todoInput.setAttribute("spellcheck", "false");
+      todoInput.setAttribute("name", `todo_${Date.now()}`);
+    } else {
+      todoInput.setAttribute("autocomplete", "on");
+      todoInput.removeAttribute("autocorrect");
+      todoInput.removeAttribute("autocapitalize");
+      todoInput.removeAttribute("spellcheck");
+      todoInput.removeAttribute("name");
+    }
+  }
+
+  if (todoDisableAutoEl) {
+    const autoDisabled = localStorage.getItem(TODO_DISABLE_AUTOCOMPLETE_KEY) === "true";
+    todoDisableAutoEl.checked = autoDisabled;
+    applyTodoAutocompleteSetting(autoDisabled);
+    todoDisableAutoEl.addEventListener("change", (e) => {
+      const disabled = e.target.checked;
+      localStorage.setItem(TODO_DISABLE_AUTOCOMPLETE_KEY, String(disabled));
+      applyTodoAutocompleteSetting(disabled);
+    });
+  }
 
   // ── Web Audio API Preload & Playback System (Guarantees True 0ms Latency) ──
   const todoCheckSound = {
@@ -2565,7 +3024,38 @@ window.addEventListener("DOMContentLoaded", async () => {
   function renderTodos() {
     if (!todoList) return;
     todoList.innerHTML = "";
-    todos.forEach((todo, index) => {
+
+    const completedCount = todos.filter(t => t.completed).length;
+    if (todoProgressEl) {
+      todoProgressEl.textContent = translate("todo.progress")
+        .replace("{done}", String(completedCount))
+        .replace("{total}", String(todos.length));
+    }
+    if (todoClearBtn) {
+      todoClearBtn.style.display = completedCount > 0 ? "inline-block" : "none";
+    }
+
+    const filteredTodos = todos
+      .map((todo, index) => ({ todo, index }))
+      .filter(({ todo }) => {
+        if (currentTodoFilter === "active") return !todo.completed;
+        if (currentTodoFilter === "completed") return todo.completed;
+        return true;
+      });
+
+    if (todoEmptyEl) {
+      if (todos.length === 0) {
+        todoEmptyEl.textContent = translate("todo.empty");
+        todoEmptyEl.style.display = "block";
+      } else if (filteredTodos.length === 0) {
+        todoEmptyEl.textContent = translate("todo.emptyFiltered");
+        todoEmptyEl.style.display = "block";
+      } else {
+        todoEmptyEl.style.display = "none";
+      }
+    }
+
+    filteredTodos.forEach(({ todo, index }) => {
       const li = document.createElement("li");
       li.className = "todo-item" + (todo.completed ? " completed" : "");
 
@@ -2600,9 +3090,27 @@ window.addEventListener("DOMContentLoaded", async () => {
       todoList.appendChild(li);
     });
   }
+  window._renderTodos = renderTodos;
 
   function saveTodos() {
     localStorage.setItem("todos", JSON.stringify(todos));
+  }
+
+  todoFilterBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      todoFilterBtns.forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentTodoFilter = btn.getAttribute("data-todo-filter") || "all";
+      renderTodos();
+    });
+  });
+
+  if (todoClearBtn) {
+    todoClearBtn.addEventListener("click", () => {
+      todos = todos.filter(t => !t.completed);
+      saveTodos();
+      renderTodos();
+    });
   }
 
   if (todoForm && todoInput && todoList) {
@@ -2613,11 +3121,53 @@ window.addEventListener("DOMContentLoaded", async () => {
       if (text) {
         todos.push({ text, completed: false });
         todoInput.value = "";
+        if (todoDisableAutoEl?.checked) {
+          applyTodoAutocompleteSetting(true);
+        }
         saveTodos();
         renderTodos();
       }
     });
   }
+
+  const stoicCooldownMap = new Map();
+  let pomoAutoPauseTimer = null;
+  let pomoAutoPausePendingApp = null;
+
+  function isAppDistracting(appName) {
+    const cat = appCategoryMap.get(appName);
+    if (cat === "productive" || cat === "neutral") {
+      return false;
+    }
+    if (cat === "distracting") {
+      return true;
+    }
+
+    const nameLower = String(appName || "").toLowerCase();
+    // Explicitly exempt productive YouTube / dev sites even before category map refreshes
+    if (
+      nameLower.includes("(youtube productive)") ||
+      nameLower.includes("(youtube edu)") ||
+      nameLower.includes("(productive)") ||
+      nameLower.includes("(github)") ||
+      nameLower.includes("(stackoverflow)")
+    ) {
+      return false;
+    }
+    const distractingKeywords = [
+      "(distracting)", "(youtube distracting)", "(youtube shorts)", "twitch", "shorts",
+      "spotify", "discord", "steam", "epic", "instagram", "facebook", "twitter",
+      "tiktok", "reddit", "netflix", "disney", "prime video", "valorant", "minecraft", "roblox"
+    ];
+    return distractingKeywords.some(k => nameLower.includes(k));
+  }
+
+  listen("system_sleep_detected", () => {
+    if (pomodoroState.isRunning && !pomodoroState.isPaused) {
+      pausePomodoro();
+      showToast(translate("pomodoro.sleepPausedToast"), "info", 5000);
+    }
+  });
 
   listen("active_window", (event) => {
     const app = event.payload.app_name;
@@ -2631,38 +3181,75 @@ window.addEventListener("DOMContentLoaded", async () => {
       }
     }
 
+    const activeCatBadgeEl = document.getElementById("active-window-category-badge");
+    if (activeCatBadgeEl) {
+      const cat = appCategoryMap.get(app) || "uncategorized";
+      activeCatBadgeEl.className = `live-cat-badge cat-${cat}`;
+      activeCatBadgeEl.textContent = translate(`categories.${cat}`);
+      activeCatBadgeEl.style.display = "inline-flex";
+    }
+
+    const distracting = isAppDistracting(app);
+
+    // Pomodoro auto-pause when distracting app stays active for 4s during a focus session
+    if (
+      distracting &&
+      pomodoroState.isRunning &&
+      !pomodoroState.isPaused &&
+      pomodoroState.mode === "focus" &&
+      pomodoroState.settings.autoPauseOnDistracting !== false
+    ) {
+      if (pomoAutoPausePendingApp !== app) {
+        if (pomoAutoPauseTimer) {
+          clearTimeout(pomoAutoPauseTimer);
+          pomoAutoPauseTimer = null;
+        }
+        pomoAutoPausePendingApp = app;
+        pomoAutoPauseTimer = setTimeout(() => {
+          pomoAutoPauseTimer = null;
+          pomoAutoPausePendingApp = null;
+          if (
+            pomodoroState.isRunning &&
+            !pomodoroState.isPaused &&
+            pomodoroState.mode === "focus" &&
+            pomodoroState.settings.autoPauseOnDistracting !== false
+          ) {
+            pausePomodoro();
+            const msg = translate("pomodoro.autoPausedToast").replace("{app}", app);
+            showToast(msg, "warning", 5000);
+            sendNativeNotification(translate("pomodoro.autoPausedNotifTitle"), msg);
+          }
+        }, 4000);
+      }
+    } else if (!distracting && pomoAutoPauseTimer) {
+      clearTimeout(pomoAutoPauseTimer);
+      pomoAutoPauseTimer = null;
+      pomoAutoPausePendingApp = null;
+    }
+
     // Stoic notification: show a native Windows notification when a distracting app becomes active.
     try {
       const enabled = localStorage.getItem('stoic_notifications_enabled');
-      // default: enabled if not explicitly disabled
       if (enabled === null || enabled === 'true') {
-        const nameLower = app.toLowerCase();
-        const distractingKeywords = [
-          '(distracting)', 'twitch', 'youtube', 'shorts', 'spotify', 'discord', 'steam', 'epic', 'instagram', 'facebook', 'twitter', 'tiktok', 'reddit', 'netflix'
-        ];
-        const isDistracting = distractingKeywords.some(k => nameLower.includes(k));
-        if (isDistracting) {
-          // Cancel any pending stoic notification for a different app
+        if (distracting) {
           if (window._stoicPendingApp && window._stoicPendingApp !== app) {
             try { clearTimeout(window._stoicTimerId); } catch (e) {}
             window._stoicPendingApp = null;
             window._stoicTimerId = null;
           }
 
-          // If we've already notified for this app session, skip
-          if (window._lastStoicNotifiedApp === app) {
-            // nothing
-          } else if (window._stoicPendingApp === app) {
-            // timer already scheduled for this app, do nothing
-          } else {
-            // schedule a delayed notification to avoid spam (4s)
+          const lastNotifAt = stoicCooldownMap.get(app) || 0;
+          const inCooldown = (Date.now() - lastNotifAt) < 60000;
+
+          if (window._lastStoicNotifiedApp === app || inCooldown) {
+            // skip duplicate or in-cooldown notification
+          } else if (window._stoicPendingApp !== app) {
             window._stoicPendingApp = app;
             window._stoicTimerId = setTimeout(() => {
               try {
-                // double-check we haven't already notified
                 if (window._lastStoicNotifiedApp === app) return;
 
-                const stoicQuotes = [
+                const stoicQuotesTr = [
                   'Başkalarının davranışlarını kontrol edemezsin; yalnızca kendi tepkilerini kontrol edebilirsin. — Epiktetos',
                   'Bugün için küçük şeylere değer ver; büyük şeyler onlara bağlıdır. — Marcus Aurelius',
                   'Önemli olan zamanın tüketilmesi değil, nasıl kullanıldığıdır. — Seneca',
@@ -2670,24 +3257,20 @@ window.addEventListener("DOMContentLoaded", async () => {
                   'Sabırlı ol; her şey zamanla yerine oturur. — Marcus Aurelius',
                   'İç huzurunu dış koşullara bağlama. — Seneca'
                 ];
-                const quote = stoicQuotes[Math.floor(Math.random() * stoicQuotes.length)];
-                const notifTitle = `Stoik Hatırlatma — ${app}`;
+                const stoicQuotesEn = [
+                  'You have power over your mind — not outside events. Realize this, and you will find strength. — Marcus Aurelius',
+                  'It is not that we have a short time to live, but that we waste a lot of it. — Seneca',
+                  'Wealth consists not in having great possessions, but in having few wants. — Epictetus',
+                  'Waste no more time arguing about what a good person should be. Be one. — Marcus Aurelius',
+                  'No person has the power to have everything they want, but it is in their power not to want what they do not have. — Seneca'
+                ];
+                const quotes = activeLanguage === 'tr' ? stoicQuotesTr : stoicQuotesEn;
+                const quote = quotes[Math.floor(Math.random() * quotes.length)];
+                const notifTitle = translate('stoic.notifTitle').replace('{app}', app);
 
-                if (typeof invoke === 'function') {
-                  invoke('show_stoic_notification', { title: notifTitle, body: quote }).catch(() => {});
-                } else if (typeof Notification !== 'undefined') {
-                  try {
-                    new Notification(notifTitle, { body: quote });
-                  } catch (error) {
-                    if (Notification.permission !== 'denied') {
-                      Notification.requestPermission().then((perm) => {
-                        if (perm === 'granted') new Notification(notifTitle, { body: quote });
-                      });
-                    }
-                  }
-                }
-
+                sendNativeNotification(notifTitle, quote);
                 window._lastStoicNotifiedApp = app;
+                stoicCooldownMap.set(app, Date.now());
               } catch (e) {
                 // swallow
               } finally {
@@ -2697,7 +3280,8 @@ window.addEventListener("DOMContentLoaded", async () => {
             }, 4000);
           }
         } else {
-          // not distracting: cancel any pending notification
+          // Reset current session app so returning later after cooldown can remind again
+          window._lastStoicNotifiedApp = null;
           if (window._stoicTimerId) {
             try { clearTimeout(window._stoicTimerId); } catch (e) {}
             window._stoicPendingApp = null;
@@ -2751,9 +3335,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         const category = btn.getAttribute("data-cat");
         try {
           await invoke("set_app_category", { appName: currentAskApp, category });
+          appCategoryMap.set(currentAskApp, category);
           categoryModal.style.display = "none";
           isModalOpen = false;
           fetchAndRenderSummary();
+          fetchAndRenderAppUsage();
           if (document.querySelector("#page-settings")?.classList.contains("active")) {
             loadAppCategories();
           }
@@ -2794,6 +3380,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       volume: savedVolume,
       blobUrl: null,
       loaded: false,
+      fadeTimer: null,
       el: trackEl,
     };
 
@@ -2830,26 +3417,72 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   const pomoStartBtn = document.getElementById("pomo-start");
   const pomoPauseBtn = document.getElementById("pomo-pause");
+  const pomoSkipBtn = document.getElementById("pomo-skip");
   const pomoResetBtn = document.getElementById("pomo-reset");
+  const pomoVolSlider = document.getElementById("pomo-volume-slider");
+  const pomoVolVal = document.getElementById("pomo-volume-val");
+  const pomoAutoPauseEl = document.getElementById("pomo-autopause-toggle");
 
   if (pomoStartBtn) pomoStartBtn.addEventListener("click", startPomodoro);
   if (pomoPauseBtn) pomoPauseBtn.addEventListener("click", pausePomodoro);
+  if (pomoSkipBtn) pomoSkipBtn.addEventListener("click", skipPomodoroBreak);
   if (pomoResetBtn) pomoResetBtn.addEventListener("click", resetPomodoro);
 
-  // Save settings on input change
+  if (pomoVolSlider) {
+    pomoVolSlider.addEventListener("input", (e) => {
+      const vol = Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0));
+      pomodoroState.settings.soundVolume = vol;
+      if (pomoVolVal) pomoVolVal.textContent = `${vol}%`;
+      pomoSounds.setMasterVolume(vol / 100);
+      savePomodoroSettings();
+    });
+  }
+
+  if (pomoAutoPauseEl) {
+    pomoAutoPauseEl.addEventListener("change", (e) => {
+      pomodoroState.settings.autoPauseOnDistracting = e.target.checked;
+      savePomodoroSettings();
+    });
+  }
+
+  function parseRoundedInt(rawVal, fallback, min, max) {
+    const parsed = parseFloat(rawVal);
+    if (Number.isNaN(parsed)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+  }
+
+  // Save settings on input change (round decimals to nearest integer)
   ["pomo-focus-dur", "pomo-short-dur", "pomo-long-dur", "pomo-long-after"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener("change", () => {
-        pomodoroState.settings.focusDuration = parseInt(document.getElementById("pomo-focus-dur").value) || 25;
-        pomodoroState.settings.shortBreakDuration = parseInt(document.getElementById("pomo-short-dur").value) || 5;
-        pomodoroState.settings.longBreakDuration = parseInt(document.getElementById("pomo-long-dur").value) || 15;
-        pomodoroState.settings.longBreakAfter = parseInt(document.getElementById("pomo-long-after").value) || 4;
+        const focusEl = document.getElementById("pomo-focus-dur");
+        const shortEl = document.getElementById("pomo-short-dur");
+        const longEl = document.getElementById("pomo-long-dur");
+        const afterEl = document.getElementById("pomo-long-after");
+
+        const fDur = parseRoundedInt(focusEl?.value, 25, 1, 120);
+        const sDur = parseRoundedInt(shortEl?.value, 5, 1, 30);
+        const lDur = parseRoundedInt(longEl?.value, 15, 1, 60);
+        const lAfter = parseRoundedInt(afterEl?.value, 4, 1, 10);
+
+        if (focusEl) focusEl.value = fDur;
+        if (shortEl) shortEl.value = sDur;
+        if (longEl) longEl.value = lDur;
+        if (afterEl) afterEl.value = lAfter;
+
+        pomodoroState.settings.focusDuration = fDur;
+        pomodoroState.settings.shortBreakDuration = sDur;
+        pomodoroState.settings.longBreakDuration = lDur;
+        pomodoroState.settings.longBreakAfter = lAfter;
         savePomodoroSettings();
+        updatePomodoroWarning();
 
         // Update timer if not running
-        if (!pomodoroState.isRunning) {
-          resetPomodoro();
+        if (!pomodoroState.isRunning && !pomodoroState.isPaused) {
+          pomodoroState.totalDuration = fDur * 60;
+          pomodoroState.timeRemaining = pomodoroState.totalDuration;
+          updatePomodoroUI();
         }
       });
     }
@@ -2893,7 +3526,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // Initialize Energy UI controls
   initEnergyUI();
-  // Wire disclaimer modal button
+  // Wire disclaimer modal button & global modal Escape/backdrop UX
   try {
     const discBtn = document.getElementById("energy-disclaimer-btn");
     const discModal = document.getElementById("disclaimer-modal");
@@ -2904,6 +3537,26 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (discClose && discModal) {
       discClose.addEventListener("click", () => { discModal.style.display = "none"; });
     }
+
+    ["bug-report-modal", "disclaimer-modal", "update-modal"].forEach(modalId => {
+      const m = document.getElementById(modalId);
+      if (m) {
+        m.addEventListener("click", (e) => {
+          if (e.target === m) m.style.display = "none";
+        });
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        ["bug-report-modal", "disclaimer-modal", "update-modal"].forEach(modalId => {
+          const m = document.getElementById(modalId);
+          if (m && m.style.display !== "none") {
+            m.style.display = "none";
+          }
+        });
+      }
+    });
   } catch (e) { /* ignore */ }
 });
 
@@ -2935,6 +3588,11 @@ function toggleSoundTrack(soundKey) {
 
 function fadeInSound(soundKey) {
   const track = soundTracks[soundKey];
+
+  if (track.fadeTimer) {
+    clearTimeout(track.fadeTimer);
+    track.fadeTimer = null;
+  }
 
   if (!globalAudioCtx) {
     globalAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -2968,9 +3626,11 @@ function fadeInSound(soundKey) {
     track.ctx.resume();
   }
 
+  const now = track.ctx.currentTime;
   const targetGain = track.volume / 100;
-  track.gainNode.gain.setValueAtTime(0, track.ctx.currentTime);
-  track.gainNode.gain.linearRampToValueAtTime(targetGain, track.ctx.currentTime + FADE_DURATION / 1000);
+  track.gainNode.gain.cancelScheduledValues(now);
+  track.gainNode.gain.setValueAtTime(0, now);
+  track.gainNode.gain.linearRampToValueAtTime(targetGain, now + FADE_DURATION / 1000);
 
   track.audio.play().catch(err => console.error("Play error:", err));
   track.playing = true;
@@ -2983,11 +3643,18 @@ function fadeOutSound(soundKey) {
   const track = soundTracks[soundKey];
   if (!track.audio || !track.gainNode) return;
 
+  if (track.fadeTimer) {
+    clearTimeout(track.fadeTimer);
+    track.fadeTimer = null;
+  }
+
   const now = track.ctx.currentTime;
+  track.gainNode.gain.cancelScheduledValues(now);
   track.gainNode.gain.setValueAtTime(track.gainNode.gain.value, now);
   track.gainNode.gain.linearRampToValueAtTime(0, now + FADE_DURATION / 1000);
 
-  setTimeout(() => {
+  track.fadeTimer = setTimeout(() => {
+    track.fadeTimer = null;
     track.audio.pause();
     track.playing = false;
     updateSoundTrackUI(soundKey);
@@ -3091,6 +3758,10 @@ function startVisualizer() {
 
   const draw = () => {
     visualizerAnimationId = requestAnimationFrame(draw);
+    if (canvas.offsetWidth > 0 && (canvas.width !== canvas.offsetWidth || canvas.height !== canvas.offsetHeight)) {
+      canvas.width = canvas.offsetWidth;
+      canvas.height = canvas.offsetHeight;
+    }
     globalAnalyser.getByteFrequencyData(dataArray);
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -3165,16 +3836,9 @@ async function showUpdateModal(newVersion) {
 
       if (errorDiv) {
         const linkText = translate("update.downloadManually") || "Download Manually";
-        errorDiv.innerHTML = `${translate("update.failed") || "Update failed."}<br><span style="display:block; margin-top:6px; word-break: break-word; overflow-wrap: anywhere; color: var(--text-muted);">${errorMessage}</span><a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="display:inline-block; margin-top:8px; color: var(--accent-color); text-decoration: underline; font-weight: 600;">${linkText}</a>`;
+        errorDiv.innerHTML = `${escapeHtml(translate("update.failed") || "Update failed.")}<br><span style="display:block; margin-top:6px; word-break: break-word; overflow-wrap: anywhere; color: var(--text-muted);">${escapeHtml(errorMessage)}</span><a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="display:inline-block; margin-top:8px; color: var(--accent-color); text-decoration: underline; font-weight: 600;">${escapeHtml(linkText)}</a>`;
         errorDiv.style.display = "block";
       }
-      // Open latest release in the user's browser so they can download the release directly
-      try {
-        window.open("https://github.com/osklc/kairos/releases/latest", "_blank");
-      } catch (openErr) {
-        console.warn("Could not open latest release URL automatically:", openErr);
-      }
-      
     }
   };
 
@@ -3223,11 +3887,11 @@ async function handleDataExport(format) {
     const savedPath = await invoke("export_data", { format });
     if (savedPath) {
       const successMsg = translate("settings.exportSuccess") || "Data exported successfully to:";
-      alert(`${successMsg}\n${savedPath}`);
+      showToast(`${successMsg} ${savedPath}`, "success", 5000);
     }
   } catch (err) {
     console.error("Export failed:", err);
-    alert(translate("settings.exportFailed") || "Failed to export data.");
+    showToast(translate("settings.exportFailed") || "Failed to export data.", "error");
   }
 }
 
@@ -3283,11 +3947,11 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
     const startVal = screenTimeStart?.value;
     const endVal = screenTimeEnd?.value;
     if (!startVal || !endVal) {
-      alert(translate("daily.alertSelectDates"));
+      showToast(translate("daily.alertSelectDates"), "warning");
       return;
     }
     if (new Date(startVal) > new Date(endVal)) {
-      alert(translate("daily.alertInvalidRange"));
+      showToast(translate("daily.alertInvalidRange"), "warning");
       return;
     }
     fetchAndRenderDailyStats();
@@ -3329,11 +3993,11 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
     const startVal = energyStart?.value;
     const endVal = energyEnd?.value;
     if (!startVal || !endVal) {
-      alert(translate("daily.alertSelectDates"));
+      showToast(translate("daily.alertSelectDates"), "warning");
       return;
     }
     if (new Date(startVal) > new Date(endVal)) {
-      alert(translate("daily.alertInvalidRange"));
+      showToast(translate("daily.alertInvalidRange"), "warning");
       return;
     }
     renderDailyEnergyTotalChart();
@@ -3375,11 +4039,11 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
     const startVal = categoryStart?.value;
     const endVal = categoryEnd?.value;
     if (!startVal || !endVal) {
-      alert(translate("daily.alertSelectDates"));
+      showToast(translate("daily.alertSelectDates"), "warning");
       return;
     }
     if (new Date(startVal) > new Date(endVal)) {
-      alert(translate("daily.alertInvalidRange"));
+      showToast(translate("daily.alertInvalidRange"), "warning");
       return;
     }
     renderDailyPieChart();
@@ -3423,11 +4087,11 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
     const startVal = ecoStart?.value;
     const endVal = ecoEnd?.value;
     if (!startVal || !endVal) {
-      alert(translate("daily.alertSelectDates"));
+      showToast(translate("daily.alertSelectDates"), "warning");
       return;
     }
     if (new Date(startVal) > new Date(endVal)) {
-      alert(translate("daily.alertInvalidRange"));
+      showToast(translate("daily.alertInvalidRange"), "warning");
       return;
     }
     renderEcoReceipt();

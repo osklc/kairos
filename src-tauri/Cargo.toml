@@ -1,6 +1,6 @@
 [package]
 name = "kairos"
-version = "1.6.0"
+version = "1.7.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -14,6 +14,7 @@ build = "build.rs"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "screen_time_tracker_lib"
 crate-type = ["staticlib", "rlib"]
+test = false
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

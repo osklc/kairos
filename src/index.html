@@ -13,13 +13,16 @@
     href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap"
     rel="stylesheet" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="application-version" content="1.6.0" />
+  <meta name="application-version" content="1.7.0" />
   <title>Kairos: Screen Time Tracker</title>
   <script src="assets/vendor/chart.umd.min.js"></script>
   <script type="module" src="bundle.js" defer></script>
 </head>
 
 <body>
+  <!-- Toast Notifications Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
   <!-- App Category Notification Popup -->
   <div id="category-modal" class="notification-popup" style="display: none;">
     <div class="notification-content">
@@ -58,7 +61,7 @@
     <div class="modal-content">
       <h3 data-i18n="update.title">Update Available</h3>
         <p><span data-i18n="update.message">A new version of Kairos is available:</span> <strong
-          id="update-version">v1.6.0</strong></p>
+          id="update-version">v1.7.0</strong></p>
       <div id="update-modal-error" style="display: none; color: #ff4a4a; margin-bottom: 12px; font-size: 0.9rem; text-align: center; line-height: 1.4; word-break: break-word; overflow-wrap: anywhere;"></div>
       <div class="modal-buttons">
         <button id="update-btn-install" class="btn-productive" data-i18n="update.install">Install & Restart</button>
@@ -80,7 +83,7 @@
       </div>
 
       <nav class="side-nav" aria-label="Primary">
-        <button class="nav-link active" type="button" data-page="overview">
+        <button class="nav-link active" type="button" data-page="overview" title="Overview" data-i18n-title="nav.overview">
           <svg class="icon" aria-hidden="true" focusable="false">
             <use href="assets/sidebar-icons.svg#icon-overview"></use>
           </svg>
@@ -88,7 +91,7 @@
         </button>
 
         <div class="nav-group open" id="analytics-group">
-          <button class="nav-group-trigger" id="analytics-trigger" type="button" aria-expanded="true">
+          <button class="nav-group-trigger" id="analytics-trigger" type="button" aria-expanded="true" title="Analytics" data-i18n-title="nav.analytics">
             <svg class="icon" aria-hidden="true" focusable="false">
               <use href="assets/sidebar-icons.svg#icon-analytics"></use>
             </svg>
@@ -96,26 +99,26 @@
             <span class="caret">▼</span>
           </button>
           <div class="nav-group-items" id="analytics-items">
-            <button class="nav-link" type="button" data-page="apps">
+            <button class="nav-link" type="button" data-page="apps" title="App Usage" data-i18n-title="nav.appUsage">
               <svg class="icon" aria-hidden="true" focusable="false">
                 <use href="assets/sidebar-icons.svg#icon-apps"></use>
               </svg>
               <span class="label" data-i18n="nav.appUsage">App Usage</span>
             </button>
 
-            <button class="nav-link" type="button" data-page="daily">
+            <button class="nav-link" type="button" data-page="daily" title="Daily Charts" data-i18n-title="nav.dailyCharts">
               <svg class="icon" aria-hidden="true" focusable="false">
                 <use href="assets/sidebar-icons.svg#icon-analytics"></use>
               </svg>
               <span class="label" data-i18n="nav.dailyCharts">Daily Charts</span>
             </button>
-            <button class="nav-link" type="button" data-page="energy">
+            <button class="nav-link" type="button" data-page="energy" title="Electricity Usage" data-i18n-title="nav.energy">
               <svg class="icon" aria-hidden="true" focusable="false">
                 <use href="assets/sidebar-icons.svg#icon-energy"></use>
               </svg>
               <span class="label" data-i18n="nav.energy">Electricity Usage</span>
             </button>
-            <button class="nav-link" type="button" data-page="eco">
+            <button class="nav-link" type="button" data-page="eco" title="Eco-Area" data-i18n-title="nav.eco">
               <svg class="icon" aria-hidden="true" focusable="false">
                 <use href="assets/sidebar-icons.svg#icon-eco"></use>
               </svg>
@@ -125,28 +128,28 @@
           </div>
         </div>
 
-        <button class="nav-link" type="button" data-page="pomodoro">
+        <button class="nav-link" type="button" data-page="pomodoro" title="Pomodoro" data-i18n-title="nav.pomodoro">
           <svg class="icon" aria-hidden="true" focusable="false">
             <use href="assets/sidebar-icons.svg#icon-pomodoro"></use>
           </svg>
           <span class="label" data-i18n="nav.pomodoro">Pomodoro</span>
         </button>
 
-        <button class="nav-link" type="button" data-page="sounds">
+        <button class="nav-link" type="button" data-page="sounds" title="Focus Sounds" data-i18n-title="nav.sounds">
           <svg class="icon" aria-hidden="true" focusable="false">
             <use href="assets/sidebar-icons.svg#icon-sounds"></use>
           </svg>
           <span class="label" data-i18n="nav.sounds">Focus Sounds</span>
         </button>
 
-        <button class="nav-link" type="button" data-page="todo">
+        <button class="nav-link" type="button" data-page="todo" title="To-Do List" data-i18n-title="nav.todo">
           <svg class="icon" aria-hidden="true" focusable="false">
             <use href="assets/sidebar-icons.svg#icon-goals"></use>
           </svg>
           <span class="label" data-i18n="nav.todo">To-Do List</span>
         </button>
 
-        <button class="nav-link" type="button" data-page="settings">
+        <button class="nav-link" type="button" data-page="settings" title="Settings" data-i18n-title="nav.settings">
           <svg class="icon" aria-hidden="true" focusable="false">
             <use href="assets/sidebar-icons.svg#icon-settings"></use>
           </svg>
@@ -154,9 +157,9 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <span class="version-text">v1.6.0</span>
-        <button id="bug-report-btn" class="btn-small" style="margin-left:8px;">Report Bug</button>
-        <button id="bug-report-collapsed-btn" class="btn-small btn-bug-collapsed" style="display:none;" title="Report Bug">
+        <span class="version-text">v1.7.0</span>
+        <button id="bug-report-btn" class="btn-small" style="margin-left:8px;" data-i18n="bugReport.button">Report Bug</button>
+        <button id="bug-report-collapsed-btn" class="btn-small btn-bug-collapsed" style="display:none;" title="Report Bug" data-i18n-title="bugReport.button">
           <svg class="icon-bug" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect width="8" height="14" x="8" y="6" rx="4" />
             <path d="m19 7-3 2" />
@@ -172,22 +175,17 @@
       </div>
     </aside>
     <!-- Bug report modal -->
-    <div id="bug-report-modal" class="modal-overlay"
-      style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); align-items:center; justify-content:center; z-index:9999;">
-      <div class="modal-content"
-        style="background:var(--surface, #fff); color:var(--text, #111); width:520px; max-width:95%; border-radius:8px; padding:18px; box-shadow:0 10px 30px rgba(0,0,0,0.2); font-family:Inter, sans-serif;">
-        <h3 style="margin:0 0 8px;font-weight:600;">Report a Bug</h3>
-        <p style="margin:0 0 12px; color:var(--text-muted,#6b7280);">Describe the issue briefly. Optionally provide an
-          email for follow-up.</p>
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <textarea id="bug-desc" rows="6" placeholder="What happened? Steps to reproduce, expected vs actual..."
-            style="width:100%; padding:10px; border-radius:6px; border:1px solid #e5e7eb; resize:vertical;"></textarea>
-          <input id="bug-email" type="email" placeholder="Optional email (for follow-up)"
-            style="width:100%; padding:8px; border-radius:6px; border:1px solid #e5e7eb;">
+    <div id="bug-report-modal" class="modal-overlay" style="display:none;">
+      <div class="modal-content bug-report-modal-content">
+        <h3 data-i18n="bugReport.title">Report a Bug</h3>
+        <p class="bug-report-subtitle" data-i18n="bugReport.subtitle">Describe the issue briefly. Optionally provide an email for follow-up.</p>
+        <div class="bug-report-fields">
+          <textarea id="bug-desc" rows="6" placeholder="What happened? Steps to reproduce, expected vs actual..." data-i18n-placeholder="bugReport.descPlaceholder"></textarea>
+          <input id="bug-email" type="email" placeholder="Optional email (for follow-up)" data-i18n-placeholder="bugReport.emailPlaceholder" />
         </div>
-        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
-          <button id="bug-cancel" class="btn-small btn-skip">Cancel</button>
-          <button id="bug-send" class="btn-small btn-productive">Send Report</button>
+        <div class="bug-report-actions">
+          <button id="bug-cancel" type="button" class="btn-small btn-skip" data-i18n="common.cancel">Cancel</button>
+          <button id="bug-send" type="button" class="btn-small btn-productive" data-i18n="bugReport.send">Send Report</button>
         </div>
       </div>
     </div>
@@ -199,6 +197,28 @@
       </header>
 
       <section class="page active" id="page-overview" aria-label="Overview page">
+        <!-- Live Active Window & Productivity Streak Strip -->
+        <div class="overview-live-bar" id="overview-live-bar">
+          <div class="live-window-group">
+            <span class="live-pulse-dot" aria-hidden="true"></span>
+            <span class="live-label" data-i18n="overview.nowTracking">Now Tracking</span>
+            <strong id="active-window-display" class="live-window-title" data-i18n="overview.waitingActivity">Waiting for window activity...</strong>
+            <span id="active-window-category-badge" class="live-cat-badge cat-uncategorized" style="display:none;"></span>
+          </div>
+          <div class="overview-streaks-group">
+            <div class="streak-pill" title="Daily Streak">
+              <span class="streak-icon" aria-hidden="true">🔥</span>
+              <span class="streak-label" data-i18n="overview.dailyStreak">Daily Streak</span>
+              <strong id="stat-daily-streak">0</strong>
+            </div>
+            <div class="streak-pill" title="Best Focus Block">
+              <span class="streak-icon" aria-hidden="true">⚡</span>
+              <span class="streak-label" data-i18n="overview.focusStreak">Best Focus Block</span>
+              <strong id="stat-best-focus">0m</strong>
+            </div>
+          </div>
+        </div>
+
         <!-- Hero Widgets Banner (Memento Mori + Daily Goal) -->
         <div class="overview-hero-grid">
           <!-- Memento Mori Widget -->
@@ -260,15 +280,29 @@
                 <span id="ideal-time-ratio-text">0% Productive</span>
               </div>
             </div>
-            <div class="ideal-time-bar-container">
-              <div class="ideal-time-fill-productive" id="ideal-time-fill-productive" style="width: 0%;"></div>
-              <div class="ideal-time-fill-neutral" id="ideal-time-fill-neutral" style="width: 0%;"></div>
-              <div class="ideal-time-fill-distracting" id="ideal-time-fill-distracting" style="width: 0%;"></div>
+            <div class="ideal-time-bar-container" id="ideal-time-bar-container">
+              <div class="ideal-time-bar-smooth" id="ideal-time-bar-smooth"></div>
             </div>
             <div class="ideal-time-footer">
               <span id="ideal-time-guide-text" class="ideal-time-guide-text">Calculating balance...</span>
+              <div class="ideal-time-legend" id="ideal-time-legend">
+                <span class="legend-item"><i class="legend-dot dot-productive"></i><span data-i18n="idealTime.productiveShort">Productive</span> <strong id="ideal-legend-prod">0%</strong></span>
+                <span class="legend-item"><i class="legend-dot dot-neutral"></i><span data-i18n="idealTime.neutralShort">Neutral</span> <strong id="ideal-legend-neut">0%</strong></span>
+                <span class="legend-item"><i class="legend-dot dot-distracting"></i><span data-i18n="idealTime.distractingShort">Distracting</span> <strong id="ideal-legend-dist">0%</strong></span>
+              </div>
             </div>
           </div>
+        </div>
+
+        <!-- Pending Ambiguous YouTube Reviews Banner -->
+        <div class="pending-reviews-banner" id="pending-reviews-banner" style="display: none;">
+          <div class="pending-reviews-header">
+            <div>
+              <h4 data-i18n="overview.pendingReviewTitle">YouTube Sessions Need Review</h4>
+              <p data-i18n="overview.pendingReviewDesc">Classify these sessions to keep your productivity stats accurate:</p>
+            </div>
+          </div>
+          <div class="pending-reviews-list" id="pending-reviews-list"></div>
         </div>
 
         <!-- Overview Stat Cards Grid (5 Cards) -->
@@ -608,6 +642,19 @@
                   </div>
                 </div>
               </article>
+
+              <!-- Time Opportunity Cost Card -->
+              <article class="panel eco-opportunity-card" id="eco-opportunity-card">
+                <div class="eco-tips-header">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="eco-tips-icon">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                  <h4 data-i18n="eco.opportunityTitle">Time Opportunity Cost</h4>
+                </div>
+                <p id="eco-opportunity-subtitle" class="eco-opportunity-subtitle"></p>
+                <ul id="eco-opportunity-list" class="eco-opportunity-list"></ul>
+              </article>
             </div>
           </div>
         </div>
@@ -834,8 +881,16 @@
               data-i18n="pomodoro.start">Start</button>
             <button type="button" id="pomo-pause" class="pomo-btn pomo-btn-pause" style="display:none;"
               data-i18n="pomodoro.pause">Pause</button>
+            <button type="button" id="pomo-skip" class="pomo-btn pomo-btn-skip" style="display:none;"
+              data-i18n="pomodoro.skipBreak">Skip Break</button>
             <button type="button" id="pomo-reset" class="pomo-btn pomo-btn-reset"
               data-i18n="pomodoro.reset">Reset</button>
+          </div>
+
+          <div class="pomo-volume-row">
+            <label for="pomo-volume-slider" class="pomo-volume-label" data-i18n="pomodoro.soundVolume">Notification Volume</label>
+            <input type="range" id="pomo-volume-slider" class="pomo-volume-slider" min="0" max="100" value="70" />
+            <span id="pomo-volume-val" class="pomo-volume-val">70%</span>
           </div>
 
           <div class="pomodoro-stats">
@@ -860,14 +915,28 @@
             <h4 data-i18n="pomodoro.settings">Timer Settings</h4>
             <div class="pomo-setting-grid">
               <label data-i18n="pomodoro.focusDuration">Focus Duration (min)</label>
-              <input type="number" id="pomo-focus-dur" min="1" max="120" value="25" />
+              <input type="number" id="pomo-focus-dur" min="1" max="120" step="any" value="25" />
               <label data-i18n="pomodoro.shortBreakDuration">Short Break (min)</label>
-              <input type="number" id="pomo-short-dur" min="1" max="30" value="5" />
+              <input type="number" id="pomo-short-dur" min="1" max="30" step="any" value="5" />
               <label data-i18n="pomodoro.longBreakDuration">Long Break (min)</label>
-              <input type="number" id="pomo-long-dur" min="1" max="60" value="15" />
+              <input type="number" id="pomo-long-dur" min="1" max="60" step="any" value="15" />
               <label data-i18n="pomodoro.longBreakAfter">Long Break After (sessions)</label>
-              <input type="number" id="pomo-long-after" min="1" max="10" value="4" />
+              <input type="number" id="pomo-long-after" min="1" max="10" step="any" value="4" />
             </div>
+
+            <div id="pomo-duration-warning" class="pomo-warning-banner" style="display:none;" data-i18n="pomodoro.shortDurationWarning">
+              Tip: Research suggests at least 15 minutes of uninterrupted focus to overcome attention residue and reach deep work.
+            </div>
+
+            <div class="setting-row pomo-autopause-row">
+              <input type="checkbox" id="pomo-autopause-toggle" checked />
+              <label for="pomo-autopause-toggle" data-i18n="pomodoro.autoPauseDistracting">Auto-pause when opening distracting apps</label>
+            </div>
+
+            <details class="pomo-science-box">
+              <summary data-i18n="pomodoro.scienceToggle">About the Pomodoro Method</summary>
+              <p data-i18n="pomodoro.scienceText">Structured focus blocks (25–50 min) followed by brief breaks (5–10 min) align with human ultradian attention cycles, reduce mental fatigue, and prevent context-switching costs (attention residue).</p>
+            </details>
           </div>
         </article>
       </section>
@@ -1020,25 +1089,32 @@
 
       <section class="page" id="page-todo" aria-label="To-Do List page">
         <article class="panel todo-panel">
-          <h3 data-i18n="todo.title">To-Do List</h3>
+          <div class="todo-header-row">
+            <h3 data-i18n="todo.title">To-Do List</h3>
+            <span id="todo-progress-text" class="todo-progress-badge">0 / 0 completed</span>
+          </div>
           <form class="row" id="todo-form">
             <input id="todo-input" placeholder="Add a new task..." data-i18n-placeholder="todo.placeholder" />
-            <button type="submit" data-i18n="todo.add">Add</button>
+            <button type="submit" class="btn-productive" data-i18n="todo.add">Add</button>
           </form>
+          <div class="todo-toolbar">
+            <div class="energy-segmented todo-filters" role="tablist">
+              <button type="button" class="energy-mode-btn todo-filter-btn active" data-todo-filter="all" data-i18n="todo.filterAll">All</button>
+              <button type="button" class="energy-mode-btn todo-filter-btn" data-todo-filter="active" data-i18n="todo.filterActive">Active</button>
+              <button type="button" class="energy-mode-btn todo-filter-btn" data-todo-filter="completed" data-i18n="todo.filterCompleted">Completed</button>
+            </div>
+            <div class="todo-toolbar-right">
+              <label class="todo-autocomplete-label">
+                <input type="checkbox" id="todo-disable-autocomplete" />
+                <span data-i18n="todo.disableSuggestions">Disable input autocomplete</span>
+              </label>
+              <button type="button" id="todo-clear-completed" class="btn-small" style="display:none;" data-i18n="todo.clearCompleted">Clear Completed</button>
+            </div>
+          </div>
           <ul id="todo-list" class="todo-list">
             <!-- To-do items will be injected here -->
           </ul>
-        </article>
-      </section>
-
-      <section class="page" id="page-notes" aria-label="Notes page">
-        <article class="panel">
-          <h3 data-i18n="notes.title">Quick Note</h3>
-          <form class="row" id="greet-form">
-            <input id="greet-input" placeholder="Write your note..." data-i18n-placeholder="notes.inputPlaceholder" />
-            <button type="submit" data-i18n="notes.save">Save</button>
-          </form>
-          <p id="greet-msg"></p>
+          <div id="todo-empty-state" class="todo-empty-state" style="display:none;"></div>
         </article>
       </section>
 
@@ -1046,150 +1122,191 @@
         <article class="panel settings-panel">
           <h3 data-i18n="settings.title">Settings</h3>
 
-          <div class="setting-item">
-            <label for="language-select" data-i18n="settings.language">Language</label>
-            <select id="language-select">
-              <option value="en" data-i18n="settings.langEnglish">English</option>
-              <option value="tr" data-i18n="settings.langTurkish">Turkish</option>
-            </select>
+          <!-- Section 1: General & Notifications -->
+          <div class="settings-section">
+            <h4 class="settings-section-title" data-i18n="settings.sectionGeneral">General & Notifications</h4>
+
+            <div class="setting-item">
+              <label for="language-select" data-i18n="settings.language">Language</label>
+              <select id="language-select">
+                <option value="en" data-i18n="settings.langEnglish">English</option>
+                <option value="tr" data-i18n="settings.langTurkish">Turkish</option>
+              </select>
+            </div>
+
+            <div class="setting-item setting-row">
+              <input type="checkbox" id="autostart-toggle" />
+              <label class="setting-label" for="autostart-toggle" data-i18n="settings.autostart">Launch on Startup</label>
+            </div>
+
+            <div class="setting-item setting-row">
+              <input type="checkbox" id="disable-prompt-toggle" />
+              <label class="setting-label" for="disable-prompt-toggle" data-i18n="settings.disableCategoryPrompt">Disable
+                new app category prompts</label>
+            </div>
+
+            <div class="setting-item setting-row">
+              <input type="checkbox" id="stoic-notifications-toggle" />
+              <label class="setting-label" for="stoic-notifications-toggle" data-i18n="settings.stoicNotifications">Stoik Bildirimler</label>
+            </div>
           </div>
 
-          <div class="setting-item setting-row">
-            <input type="checkbox" id="autostart-toggle" />
-            <label class="setting-label" for="autostart-toggle" data-i18n="settings.autostart">Launch on Startup</label>
-          </div>
+          <!-- Section 2: Goals & App Limits -->
+          <div class="settings-section">
+            <h4 class="settings-section-title" data-i18n="settings.sectionGoals">Goals & App Limits</h4>
 
-          <div class="setting-item setting-row">
-            <input type="checkbox" id="disable-prompt-toggle" />
-            <label class="setting-label" for="disable-prompt-toggle" data-i18n="settings.disableCategoryPrompt">Disable
-              new app category prompts</label>
-          </div>
+            <div class="setting-item">
+              <p class="setting-label" data-i18n="goal.settingsTitle">Daily Screen Time Goals & Limits</p>
+              <div class="goal-settings-box">
+                <div class="setting-row" style="margin-bottom: 12px;">
+                  <input type="checkbox" id="daily-goal-enable-toggle" checked />
+                  <label class="setting-label" for="daily-goal-enable-toggle" data-i18n="goal.enableLimit">Enable Daily Screen Time Limit</label>
+                </div>
 
-          <div class="setting-item setting-row">
-            <input type="checkbox" id="stoic-notifications-toggle" />
-            <label class="setting-label" for="stoic-notifications-toggle" data-i18n="settings.stoicNotifications">Stoik Bildirimler</label>
-          </div>
+                <div class="goal-input-grid">
+                  <div class="goal-input-group">
+                    <label for="daily-goal-max-hours" data-i18n="goal.maxLimit">Max Daily Screen Time</label>
+                    <div class="goal-duration-inputs">
+                      <input type="number" id="daily-goal-max-hours" min="0" max="24" value="4" />
+                      <span data-i18n="duration.hours">h</span>
+                      <input type="number" id="daily-goal-max-minutes" min="0" max="59" value="0" />
+                      <span data-i18n="duration.minutes">m</span>
+                    </div>
+                  </div>
 
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="goal.settingsTitle">Daily Screen Time Goals & Limits</p>
-            <div class="goal-settings-box">
-              <div class="setting-row" style="margin-bottom: 12px;">
-                <input type="checkbox" id="daily-goal-enable-toggle" checked />
-                <label class="setting-label" for="daily-goal-enable-toggle" data-i18n="goal.enableLimit">Enable Daily Screen Time Limit</label>
-              </div>
-
-              <div class="goal-input-grid">
-                <div class="goal-input-group">
-                  <label for="daily-goal-max-hours" data-i18n="goal.maxLimit">Max Daily Screen Time</label>
-                  <div class="goal-duration-inputs">
-                    <input type="number" id="daily-goal-max-hours" min="0" max="24" value="4" />
-                    <span>h</span>
-                    <input type="number" id="daily-goal-max-minutes" min="0" max="59" value="0" />
-                    <span>m</span>
+                  <div class="goal-input-group">
+                    <label for="daily-goal-prod-hours" data-i18n="goal.targetProductive">Target Productive Time</label>
+                    <div class="goal-duration-inputs">
+                      <input type="number" id="daily-goal-prod-hours" min="0" max="24" value="2" />
+                      <span data-i18n="duration.hours">h</span>
+                      <input type="number" id="daily-goal-prod-minutes" min="0" max="59" value="0" />
+                      <span data-i18n="duration.minutes">m</span>
+                    </div>
                   </div>
                 </div>
 
-                <div class="goal-input-group">
-                  <label for="daily-goal-prod-hours" data-i18n="goal.targetProductive">Target Productive Time</label>
-                  <div class="goal-duration-inputs">
-                    <input type="number" id="daily-goal-prod-hours" min="0" max="24" value="2" />
-                    <span>h</span>
-                    <input type="number" id="daily-goal-prod-minutes" min="0" max="59" value="0" />
-                    <span>m</span>
+                <div class="setting-row" style="margin-top: 12px; margin-bottom: 12px;">
+                  <input type="checkbox" id="daily-goal-notify-toggle" checked />
+                  <label class="setting-label" for="daily-goal-notify-toggle" data-i18n="goal.notifyOnExceed">Show notification when limit is reached</label>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
+                  <button type="button" id="save-daily-goal-btn" class="btn-productive" style="max-width: 220px;" data-i18n="goal.save">Save Goal Settings</button>
+                  <span id="save-daily-goal-status" style="display: none; color: #4CAF50; font-size: 0.9rem; font-weight: 500;" data-i18n="goal.saved">Goal settings saved!</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- App-Specific Time Limits Settings -->
+            <div class="setting-item">
+              <p class="setting-label" data-i18n="appLimits.title">App-Specific Time Limits</p>
+              <div class="goal-settings-box">
+                <div class="app-limit-form-grid" style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px;">
+                  <div style="flex: 1; min-width: 160px;">
+                    <label for="app-limit-select" style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;" data-i18n="appLimits.appName">Select App</label>
+                    <select id="app-limit-select" class="setting-select" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--field-border); background: var(--field-bg); color: var(--text-main);"></select>
+                  </div>
+                  <div style="width: 130px;">
+                    <label for="app-limit-minutes" style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;" data-i18n="appLimits.maxMinutes">Max Minutes / Day</label>
+                    <input type="number" id="app-limit-minutes" min="1" max="1440" value="30" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--field-border); background: var(--field-bg); color: var(--text-main);" />
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 6px; padding-bottom: 8px;">
+                    <input type="checkbox" id="app-limit-notify" checked />
+                    <label for="app-limit-notify" style="font-size: 0.85rem;" data-i18n="appLimits.notify">Notify</label>
+                  </div>
+                  <div>
+                    <button type="button" id="save-app-limit-btn" class="btn-productive" style="padding: 8px 16px; white-space: nowrap;" data-i18n="appLimits.addLimit">Save Limit</button>
                   </div>
                 </div>
-              </div>
-
-              <div class="setting-row" style="margin-top: 12px; margin-bottom: 12px;">
-                <input type="checkbox" id="daily-goal-notify-toggle" checked />
-                <label class="setting-label" for="daily-goal-notify-toggle" data-i18n="goal.notifyOnExceed">Show notification when limit is reached</label>
-              </div>
-
-              <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
-                <button type="button" id="save-daily-goal-btn" class="btn-productive" style="max-width: 220px;" data-i18n="goal.save">Save Goal Settings</button>
-                <span id="save-daily-goal-status" style="display: none; color: #4CAF50; font-size: 0.9rem; font-weight: 500;" data-i18n="goal.saved">Goal settings saved!</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- App-Specific Time Limits Settings -->
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="appLimits.title">App-Specific Time Limits</p>
-            <div class="goal-settings-box">
-              <div class="app-limit-form-grid" style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px;">
-                <div style="flex: 1; min-width: 160px;">
-                  <label for="app-limit-select" style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;" data-i18n="appLimits.appName">Select App</label>
-                  <select id="app-limit-select" class="setting-select" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-primary);"></select>
-                </div>
-                <div style="width: 130px;">
-                  <label for="app-limit-minutes" style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;" data-i18n="appLimits.maxMinutes">Max Minutes / Day</label>
-                  <input type="number" id="app-limit-minutes" min="1" max="1440" value="30" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-primary);" />
-                </div>
-                <div style="display: flex; align-items: center; gap: 6px; padding-bottom: 8px;">
-                  <input type="checkbox" id="app-limit-notify" checked />
-                  <label for="app-limit-notify" style="font-size: 0.85rem;" data-i18n="appLimits.notify">Notify</label>
-                </div>
-                <div>
-                  <button type="button" id="save-app-limit-btn" class="btn-productive" style="padding: 8px 16px; white-space: nowrap;" data-i18n="appLimits.addLimit">Save Limit</button>
+                <span id="app-limit-status-msg" style="display: none; color: #4CAF50; font-size: 0.85rem; font-weight: 500; margin-bottom: 8px;"></span>
+                <div id="app-limits-list" class="app-limits-list" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+                  <!-- populated dynamically -->
                 </div>
               </div>
-              <span id="app-limit-status-msg" style="display: none; color: #4CAF50; font-size: 0.85rem; font-weight: 500; margin-bottom: 8px;"></span>
-              <div id="app-limits-list" class="app-limits-list" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
-                <!-- populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Section 3: Appearance -->
+          <div class="settings-section">
+            <h4 class="settings-section-title" data-i18n="settings.sectionAppearance">Appearance</h4>
+
+            <div class="setting-item">
+              <p class="setting-label" data-i18n="settings.theme">Theme</p>
+              <div class="theme-buttons">
+                <button type="button" id="theme-white" class="theme-btn" data-theme-option="white"
+                  data-i18n="settings.themeWhite">White</button>
+                <button type="button" id="theme-black" class="theme-btn" data-theme-option="black"
+                  data-i18n="settings.themeBlack">Black</button>
+                <button type="button" id="theme-midnight" class="theme-btn" data-theme-option="midnight"
+                  data-i18n="settings.themeMidnight">Midnight</button>
+                <button type="button" id="theme-nord" class="theme-btn" data-theme-option="nord"
+                  data-i18n="settings.themeNord">Nord</button>
+                <button type="button" id="theme-cyberpunk" class="theme-btn" data-theme-option="cyberpunk"
+                  data-i18n="settings.themeCyberpunk">Cyberpunk</button>
+                <button type="button" id="theme-rosepine" class="theme-btn" data-theme-option="rosepine"
+                  data-i18n="settings.themeRosePine">Rose Pine</button>
+                <button type="button" id="theme-forest" class="theme-btn" data-theme-option="forest"
+                  data-i18n="settings.themeForest">Forest</button>
               </div>
             </div>
           </div>
 
-          <div class="setting-item">
-            <button type="button" id="check-updates-btn" class="btn-productive" style="max-width: 240px;"
-              data-i18n="settings.checkUpdates">Check for Updates</button>
-            <p id="update-status" style="display: none; margin-top: 8px; color: var(--text-muted); font-size: 0.92rem;"
-              data-i18n="update.upToDate">You are up to date.</p>
-          </div>
+          <!-- Section 4: App Classification -->
+          <div class="settings-section">
+            <h4 class="settings-section-title" data-i18n="settings.sectionClassification">App Classification</h4>
 
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="settings.theme">Theme</p>
-            <div class="theme-buttons">
-              <button type="button" id="theme-white" class="theme-btn" data-theme-option="white"
-                data-i18n="settings.themeWhite">White</button>
-              <button type="button" id="theme-black" class="theme-btn" data-theme-option="black"
-                data-i18n="settings.themeBlack">Black</button>
-              <button type="button" id="theme-midnight" class="theme-btn" data-theme-option="midnight"
-                data-i18n="settings.themeMidnight">Midnight</button>
-              <button type="button" id="theme-nord" class="theme-btn" data-theme-option="nord"
-                data-i18n="settings.themeNord">Nord</button>
-              <button type="button" id="theme-cyberpunk" class="theme-btn" data-theme-option="cyberpunk"
-                data-i18n="settings.themeCyberpunk">Cyberpunk</button>
-              <button type="button" id="theme-rosepine" class="theme-btn" data-theme-option="rosepine"
-                data-i18n="settings.themeRosePine">Rose Pine</button>
-              <button type="button" id="theme-forest" class="theme-btn" data-theme-option="forest"
-                data-i18n="settings.themeForest">Forest</button>
+            <div class="setting-item">
+              <div class="settings-classification-controls">
+                <div class="app-usage-search-box settings-search-box">
+                  <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <input type="text" id="settings-app-search" class="app-search-input" data-i18n-placeholder="settings.searchAppsPlaceholder" placeholder="Search tracked apps..." autocomplete="off" />
+                  <button id="settings-app-search-clear" type="button" class="app-search-clear" style="display:none;" aria-label="Clear search">×</button>
+                </div>
+                <div class="energy-segmented settings-cat-filters" role="tablist">
+                  <button type="button" class="energy-mode-btn settings-cat-filter-btn active" data-cat-filter="all" data-i18n="common.all">All</button>
+                  <button type="button" class="energy-mode-btn settings-cat-filter-btn" data-cat-filter="productive" data-i18n="categories.productive">Productive</button>
+                  <button type="button" class="energy-mode-btn settings-cat-filter-btn" data-cat-filter="neutral" data-i18n="categories.neutral">Neutral</button>
+                  <button type="button" class="energy-mode-btn settings-cat-filter-btn" data-cat-filter="distracting" data-i18n="categories.distracting">Distracting</button>
+                  <button type="button" class="energy-mode-btn settings-cat-filter-btn" data-cat-filter="uncategorized" data-i18n="categories.uncategorized">Uncategorized</button>
+                </div>
+              </div>
+              <div class="app-category-list" id="app-category-list">
+                <!-- App items will be injected here -->
+              </div>
             </div>
           </div>
 
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="settings.categorizeApps">Categorize Apps</p>
-            <div class="app-category-list" id="app-category-list">
-              <!-- App items will be injected here -->
-            </div>
-          </div>
+          <!-- Section 5: Data & Maintenance -->
+          <div class="settings-section">
+            <h4 class="settings-section-title" data-i18n="settings.sectionData">Data & Maintenance</h4>
 
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="settings.exportData">Export Data</p>
-            <div style="display: flex; gap: 10px;">
-              <button type="button" id="export-csv-btn" class="btn-productive" style="max-width: 200px;"
-                data-i18n="settings.exportCsv">Export as CSV</button>
-              <button type="button" id="export-json-btn" class="btn-productive" style="max-width: 200px;"
-                data-i18n="settings.exportJson">Export as JSON</button>
+            <div class="setting-item">
+              <p class="setting-label" data-i18n="settings.exportData">Export Data</p>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <button type="button" id="export-csv-btn" class="btn-productive" style="max-width: 200px;"
+                  data-i18n="settings.exportCsv">Export as CSV</button>
+                <button type="button" id="export-json-btn" class="btn-productive" style="max-width: 200px;"
+                  data-i18n="settings.exportJson">Export as JSON</button>
+              </div>
             </div>
-          </div>
 
-          <div class="setting-item">
-            <p class="setting-label" data-i18n="settings.debugOptions">Debug Options</p>
-            <button type="button" id="show-db-btn" style="max-width: 200px;" data-i18n="settings.showDb">Veritabanını
-              Göster</button>
-            <pre id="db-output"
-              style="font-size: 12px; white-space: pre-wrap; background: var(--field-bg); padding: 10px; border-radius: 8px; border: 1px solid var(--field-border); margin-top: 10px; max-height: 200px; overflow-y: auto; display: none;"></pre>
+            <div class="setting-item">
+              <button type="button" id="check-updates-btn" class="btn-productive" style="max-width: 240px;"
+                data-i18n="settings.checkUpdates">Check for Updates</button>
+              <p id="update-status" style="display: none; margin-top: 8px; color: var(--text-muted); font-size: 0.92rem;"
+                data-i18n="update.upToDate">You are up to date.</p>
+            </div>
+
+            <div class="setting-item">
+              <p class="setting-label" data-i18n="settings.debugOptions">Debug Options</p>
+              <button type="button" id="show-db-btn" style="max-width: 200px;" data-i18n="settings.showDb">Veritabanını
+                Göster</button>
+              <pre id="db-output"
+                style="font-size: 12px; white-space: pre-wrap; background: var(--card-bg); padding: 10px; border-radius: 8px; border: 1px solid var(--field-border); margin-top: 10px; max-height: 200px; overflow-y: auto; display: none;"></pre>
+            </div>
           </div>
         </article>
       </section>

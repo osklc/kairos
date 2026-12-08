@@ -652,7 +652,18 @@ fn show_stoic_notification(app_handle: tauri::AppHandle, title: String, body: St
         .map_err(|error| error.to_string())
 }
 
-fn normalize_app_name(raw_name: &str, title: &str) -> String {
+#[tauri::command]
+fn send_desktop_notification(app_handle: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    app_handle
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
+pub fn normalize_app_name(raw_name: &str, title: &str) -> String {
     let raw_lower = raw_name.to_lowercase();
     let title_lower = title.to_lowercase();
     
@@ -682,7 +693,7 @@ fn normalize_app_name(raw_name: &str, title: &str) -> String {
                 s => &format!("{}{}", &s[..1].to_uppercase(), &s[1..]),
             };
             return format!("{} ({})", base_name, site_name);
-        } else if let Some(site) = ["instagram", "facebook", "twitter", "x.com", "tiktok", "reddit", "twitch"]
+        } else if let Some(site) = ["instagram", "facebook", "twitter", "x.com", "tiktok", "reddit", "twitch", "netflix"]
            .iter().find(|&&k| title_lower.contains(k)) {
             let site_name = match *site {
                 "x.com" => "Twitter",
@@ -692,7 +703,11 @@ fn normalize_app_name(raw_name: &str, title: &str) -> String {
             };
             return format!("{} ({})", base_name, site_name);
         } else if title_lower.contains("youtube") {
-            let is_productive = ["ders", "eğitim", "tutorial", "course", "lecture", "konu anlatımı", "nasıl yapılır", "belgesel", "coding"]
+            let is_productive = [
+                "ders", "eğitim", "tutorial", "course", "lecture", "konu anlatımı", "nasıl yapılır",
+                "belgesel", "coding", "programming", "math", "physics", "tarih", "matematik",
+                "yazılım", "algorithm", "documentation", "webinar"
+            ]
                 .iter().any(|&k| title_lower.contains(k));
                 
             let is_distracting = ["shorts", "gameplay", "komik", "parodi", "müzik", "official video", "trailer", "twitch"]
@@ -762,8 +777,44 @@ fn normalize_app_name(raw_name: &str, title: &str) -> String {
     cleaned
 }
 
-fn scrub_paths(s: &str) -> String {
-    let re = Regex::new(r"[A-Za-z]:\\\\[^\s\n]+|/home/[^\s\n]+").unwrap();
+pub fn classify_auto_category(app_name: &str) -> &'static str {
+    let name_lower = app_name.to_lowercase();
+
+    let productive_keywords = [
+        "(productive)", "(youtube productive)", "(youtube edu)", "(stackoverflow)", "(github)",
+        "antigravity", "vs code", "intellij", "notion", "figma", "slack", "zoom", "teams",
+        "cursor", "unity", "outlook", "chatgpt", "claude", "gemini", "perplexity", "deepseek",
+        "obsidian", "evernote", "onenote", "scholar", "jstor", "dergipark", "pdf", "acrobat",
+        "postman", "docker", "datagrip", "pycharm", "webstorm", "rider", "goland", "clion",
+        "android studio", "sublime", "neovim", "excel", "word", "powerpoint", "libreoffice",
+    ];
+    if productive_keywords.iter().any(|&k| name_lower.contains(k)) {
+        return "productive";
+    }
+
+    let distracting_keywords = [
+        "(distracting)", "(twitch)", "(youtube shorts)", "(youtube distracting)", "spotify",
+        "discord", "steam", "epic", "instagram", "facebook", "twitter", "tiktok", "reddit",
+        "netflix", "disney", "prime video", "kick.com", "valorant", "league of legends",
+        "counter-strike", "cs2", "dota", "minecraft", "roblox", "riot", "battle.net", "ubisoft",
+    ];
+    if distracting_keywords.iter().any(|&k| name_lower.contains(k)) {
+        return "distracting";
+    }
+
+    let neutral_keywords = [
+        "kairos", "screen time", "brave", "chrome", "edge", "firefox", "explorer", "gezgin",
+        "whatsapp", "search", "shell", "terminal", "task manager", "(youtube)",
+    ];
+    if neutral_keywords.iter().any(|&k| name_lower.contains(k)) {
+        return "neutral";
+    }
+
+    "uncategorized"
+}
+
+pub fn scrub_paths(s: &str) -> String {
+    let re = Regex::new(r"[A-Za-z]:\\[^\s\n]+|/home/[^\s\n]+").unwrap();
     re.replace_all(s, "[REDACTED_PATH]").to_string()
 }
 
@@ -877,25 +928,33 @@ fn get_today_summary(app_handle: tauri::AppHandle) -> Result<TodaySummary, Strin
         .with_second(0).unwrap()
         .timestamp();
     
-    let mut total_stmt = conn.prepare("SELECT SUM(end_time - start_time) FROM sessions WHERE end_time >= ?1").map_err(|e| e.to_string())?;
+    let mut total_stmt = conn.prepare(
+        "SELECT COALESCE(SUM(end_time - MAX(start_time, ?1)), 0)
+         FROM sessions
+         WHERE end_time > ?1 AND end_time > start_time"
+    ).map_err(|e| e.to_string())?;
     let total_screen_time_seconds: i64 = total_stmt.query_row([today_start], |row| row.get(0)).unwrap_or(0);
     
-    let mut longest_stmt = conn.prepare("SELECT MAX(end_time - start_time) FROM sessions WHERE end_time >= ?1").map_err(|e| e.to_string())?;
+    let mut longest_stmt = conn.prepare(
+        "SELECT COALESCE(MAX(end_time - MAX(start_time, ?1)), 0)
+         FROM sessions
+         WHERE end_time > ?1 AND end_time > start_time"
+    ).map_err(|e| e.to_string())?;
     let longest_session_seconds: i64 = longest_stmt.query_row([today_start], |row| row.get(0)).unwrap_or(0);
     
     let mut prod_stmt = conn.prepare(
-        "SELECT SUM(s.end_time - s.start_time) 
+        "SELECT COALESCE(SUM(s.end_time - MAX(s.start_time, ?1)), 0)
          FROM sessions s
          LEFT JOIN app_categories c ON s.app_name = c.app_name
-         WHERE s.end_time >= ?1 AND COALESCE(s.category_override, c.category) = 'productive'"
+         WHERE s.end_time > ?1 AND s.end_time > s.start_time AND COALESCE(s.category_override, c.category) = 'productive'"
     ).map_err(|e| e.to_string())?;
     let productive_time_seconds: i64 = prod_stmt.query_row([today_start], |row| row.get(0)).unwrap_or(0);
 
     let mut dist_stmt = conn.prepare(
-        "SELECT SUM(s.end_time - s.start_time) 
+        "SELECT COALESCE(SUM(s.end_time - MAX(s.start_time, ?1)), 0)
          FROM sessions s
          LEFT JOIN app_categories c ON s.app_name = c.app_name
-         WHERE s.end_time >= ?1 AND COALESCE(s.category_override, c.category) = 'distracting'"
+         WHERE s.end_time > ?1 AND s.end_time > s.start_time AND COALESCE(s.category_override, c.category) = 'distracting'"
     ).map_err(|e| e.to_string())?;
     let distracting_time_seconds: i64 = dist_stmt.query_row([today_start], |row| row.get(0)).unwrap_or(0);
 
@@ -994,10 +1053,14 @@ fn get_all_apps(app_handle: tauri::AppHandle) -> Result<Vec<AppCategory>, String
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
 
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT s.app_name, COALESCE(c.category, 'uncategorized') as category 
-         FROM sessions s 
-         LEFT JOIN app_categories c ON s.app_name = c.app_name 
-         ORDER BY s.app_name ASC"
+        "SELECT a.app_name, COALESCE(c.category, 'uncategorized') as category 
+         FROM (
+             SELECT DISTINCT app_name FROM sessions
+             UNION
+             SELECT app_name FROM app_categories
+         ) a
+         LEFT JOIN app_categories c ON a.app_name = c.app_name 
+         ORDER BY a.app_name ASC"
     ).map_err(|e| e.to_string())?;
 
     let rows = stmt.query_map([], |row| {
@@ -1048,11 +1111,11 @@ fn get_app_usage(app_handle: tauri::AppHandle) -> Result<Vec<AppUsage>, String> 
         .timestamp();
 
     let mut stmt = conn.prepare(
-        "SELECT app_name, SUM(end_time - start_time) as duration 
+        "SELECT app_name, SUM(end_time - MAX(start_time, ?1)) as duration 
          FROM sessions 
-         WHERE end_time >= ?1 
+         WHERE end_time > ?1 AND end_time > start_time 
          GROUP BY app_name 
-         HAVING duration >= 60
+         HAVING duration >= 5
          ORDER BY duration DESC"
     ).map_err(|e| e.to_string())?;
 
@@ -1320,6 +1383,122 @@ fn get_range_summary(
         distracting_time_seconds,
         break_count: 0,
         longest_session_seconds,
+    })
+}
+
+#[derive(Serialize)]
+struct ProductivityStreak {
+    daily_streak_days: i64,
+    current_focus_minutes: i64,
+    best_focus_minutes_today: i64,
+}
+
+#[tauri::command]
+fn get_productivity_streak(app_handle: tauri::AppHandle) -> Result<ProductivityStreak, String> {
+    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+
+    // 1. Daily streak: consecutive local dates ending at today (or yesterday) with >= 1800s productive time
+    let mut day_stmt = conn.prepare(
+        "SELECT strftime('%Y-%m-%d', datetime(s.start_time, 'unixepoch', 'localtime')) as day,
+                COALESCE(SUM(s.end_time - s.start_time), 0) as prod_sec
+         FROM sessions s
+         LEFT JOIN app_categories c ON s.app_name = c.app_name
+         WHERE s.end_time > s.start_time
+           AND COALESCE(s.category_override, c.category) = 'productive'
+         GROUP BY day
+         HAVING prod_sec >= 1800"
+    ).map_err(|e| e.to_string())?;
+
+    let mut qualifying_days = std::collections::HashSet::new();
+    let day_rows = day_stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    for r in day_rows {
+        if let Ok(day_str) = r {
+            qualifying_days.insert(day_str);
+        }
+    }
+
+    let today_date = Local::now().date_naive();
+    let mut check_date = if qualifying_days.contains(&today_date.format("%Y-%m-%d").to_string()) {
+        today_date
+    } else {
+        today_date.pred_opt().unwrap_or(today_date)
+    };
+
+    let mut daily_streak_days = 0i64;
+    while qualifying_days.contains(&check_date.format("%Y-%m-%d").to_string()) {
+        daily_streak_days += 1;
+        match check_date.pred_opt() {
+            Some(prev) => check_date = prev,
+            None => break,
+        }
+    }
+
+    // 2. Today's continuous focus blocks (productive sessions merged if gap <= 300s)
+    let today_start = Local::now()
+        .with_hour(0).unwrap()
+        .with_minute(0).unwrap()
+        .with_second(0).unwrap()
+        .timestamp();
+    let now_ts = Utc::now().timestamp();
+
+    let mut sess_stmt = conn.prepare(
+        "SELECT MAX(s.start_time, ?1) as s_start, s.end_time,
+                COALESCE(s.category_override, c.category, 'uncategorized') as cat
+         FROM sessions s
+         LEFT JOIN app_categories c ON s.app_name = c.app_name
+         WHERE s.end_time > ?1 AND s.end_time > s.start_time
+         ORDER BY s_start ASC"
+    ).map_err(|e| e.to_string())?;
+
+    let sess_rows = sess_stmt.query_map([today_start], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    }).map_err(|e| e.to_string())?;
+
+    let mut best_block_sec = 0i64;
+    let mut current_block_sec = 0i64;
+    let mut last_prod_end: Option<i64> = None;
+
+    for r in sess_rows {
+        if let Ok((s_start, s_end, cat)) = r {
+            let dur = (s_end - s_start).max(0);
+            if cat == "productive" {
+                if let Some(prev_end) = last_prod_end {
+                    if s_start - prev_end <= 300 {
+                        current_block_sec += dur;
+                    } else {
+                        current_block_sec = dur;
+                    }
+                } else {
+                    current_block_sec = dur;
+                }
+                last_prod_end = Some(s_end);
+                if current_block_sec > best_block_sec {
+                    best_block_sec = current_block_sec;
+                }
+            } else {
+                // Non-productive session longer than 60s breaks the focus block
+                if dur > 60 {
+                    current_block_sec = 0;
+                    last_prod_end = None;
+                }
+            }
+        }
+    }
+
+    let active_focus_sec = match last_prod_end {
+        Some(prev_end) if now_ts - prev_end <= 300 => current_block_sec,
+        _ => 0,
+    };
+
+    Ok(ProductivityStreak {
+        daily_streak_days,
+        current_focus_minutes: active_focus_sec / 60,
+        best_focus_minutes_today: best_block_sec / 60,
     })
 }
 
@@ -1601,8 +1780,23 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let power_state = app.state::<PowerMonitorState>().inner().clone();
             
-            // Start automatically when the computer boots
-            let _ = app.autolaunch().enable();
+            // Initialize DB early and only enable autostart on very first run
+            if let Ok(conn) = init_db(&app_handle) {
+                let initialized: Option<String> = conn
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = 'autostart_initialized'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                if initialized.is_none() {
+                    let _ = app.autolaunch().enable();
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES ('autostart_initialized', 'true')",
+                        [],
+                    );
+                }
+            }
             
             // ── System Tray ──
             let tray_handle = app.handle().clone();
@@ -1657,9 +1851,43 @@ pub fn run() {
             std::thread::spawn(move || {
                 let conn = init_db(&app_handle).expect("Failed to initialize DB");
                 let mut current_session: Option<CurrentSession> = None;
+                let mut last_tick = Utc::now().timestamp();
                 
                 loop {
                     let now = Utc::now().timestamp();
+
+                    // Detect system sleep / hibernation (>30s jump in a 1-3s loop)
+                    if now - last_tick > 30 {
+                        if let Some(mut session) = current_session.take() {
+                            let safe_end = last_tick.max(session.start_time);
+                            let duration = safe_end - session.start_time;
+                            if duration >= 5 {
+                                if session.is_youtube && session.category_override.is_none() && duration > 120 {
+                                    if session.app_name.ends_with("(YouTube)") {
+                                        session.category_override = Some("neutral".to_string());
+                                        session.needs_review = true;
+                                    }
+                                }
+
+                                if let Some(id) = session.db_id {
+                                    let _ = conn.execute(
+                                        "UPDATE sessions SET end_time = ?1, window_title = ?2, category_override = ?3, needs_review = ?4 WHERE id = ?5",
+                                        params![safe_end, session.last_title, session.category_override, session.needs_review, id],
+                                    );
+                                } else {
+                                    let _ = conn.execute(
+                                        "INSERT INTO sessions (app_name, start_time, end_time, window_title, category_override, needs_review) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                        params![session.app_name, session.start_time, safe_end, session.last_title, session.category_override, session.needs_review],
+                                    );
+                                }
+                            }
+                        }
+                        let _ = app_handle.emit("system_sleep_detected", now - last_tick);
+                        last_tick = now;
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+
                     let active_window = get_active_window().ok();
                     
                     let mut changed = false;
@@ -1670,6 +1898,7 @@ pub fn run() {
                         let raw_title = &window.title;
                         
                         if should_ignore_window(raw_name, raw_title) {
+                            last_tick = now;
                             std::thread::sleep(std::time::Duration::from_secs(3));
                             continue;
                         }
@@ -1767,16 +1996,7 @@ pub fn run() {
                             ).unwrap_or(0);
 
                             if count == 0 {
-                                let mut auto_category = "uncategorized";
-                                let name_lower = new_app_name.to_lowercase();
-                                
-                                if name_lower.contains("(productive)") || name_lower.contains("(youtube edu)") || name_lower.contains("antigravity") || name_lower.contains("vs code") || name_lower.contains("intellij") || name_lower.contains("notion") || name_lower.contains("figma") || name_lower.contains("slack") || name_lower.contains("zoom") || name_lower.contains("teams") || name_lower.contains("cursor") || name_lower.contains("unity") || name_lower.contains("outlook") || name_lower.contains("chatgpt") || name_lower.contains("claude") || name_lower.contains("gemini") || name_lower.contains("perplexity") || name_lower.contains("deepseek") || name_lower.contains("obsidian") || name_lower.contains("evernote") || name_lower.contains("onenote") || name_lower.contains("scholar") || name_lower.contains("jstor") || name_lower.contains("dergipark") || name_lower.contains("pdf") || name_lower.contains("acrobat") {
-                                    auto_category = "productive";
-                                } else if name_lower.contains("(distracting)") || name_lower.contains("(twitch)") || name_lower.contains("(youtube shorts)") || name_lower.contains("(youtube distracting)") || name_lower.contains("spotify") || name_lower.contains("discord") || name_lower.contains("steam") || name_lower.contains("epic") || name_lower.contains("instagram") || name_lower.contains("facebook") || name_lower.contains("twitter") || name_lower.contains("tiktok") || name_lower.contains("reddit") {
-                                    auto_category = "distracting";
-                                } else if name_lower.contains("kairos") || name_lower.contains("screen time") || name_lower.contains("brave") || name_lower.contains("chrome") || name_lower.contains("edge") || name_lower.contains("firefox") || name_lower.contains("explorer") || name_lower.contains("gezgin") || name_lower.contains("whatsapp") || name_lower.contains("search") || name_lower.contains("shell") || name_lower.contains("terminal") || name_lower.contains("task manager") || name_lower.contains("(youtube)") {
-                                    auto_category = "neutral";
-                                }
+                                let auto_category = classify_auto_category(&new_app_name);
                                 
                                 let _ = conn.execute(
                                     "INSERT INTO app_categories (app_name, category) VALUES (?1, ?2)",
@@ -1817,12 +2037,13 @@ pub fn run() {
                         }
                     }
                     
+                    last_tick = now;
                     std::thread::sleep(Duration::from_secs(1));
                 }
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet, get_sessions, get_today_summary, get_all_apps, set_app_category, get_app_usage, get_app_limits, set_app_limit, delete_app_limit, get_daily_stats, get_weekly_stats, get_monthly_stats, get_stats_for_range, get_range_summary, get_pending_reviews, resolve_review, get_setting, set_setting, get_audio_file, set_power_smoothing_mode, get_power_smoothing_mode, show_stoic_notification, check_update, install_update, export_data, get_sentry_dsn, send_manual_bug_report])
+        .invoke_handler(tauri::generate_handler![greet, get_sessions, get_today_summary, get_all_apps, set_app_category, get_app_usage, get_app_limits, set_app_limit, delete_app_limit, get_daily_stats, get_weekly_stats, get_monthly_stats, get_stats_for_range, get_range_summary, get_pending_reviews, resolve_review, get_productivity_streak, get_setting, set_setting, get_audio_file, set_power_smoothing_mode, get_power_smoothing_mode, show_stoic_notification, send_desktop_notification, check_update, install_update, export_data, get_sentry_dsn, send_manual_bug_report])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
