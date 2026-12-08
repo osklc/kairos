@@ -1,20 +1,26 @@
+<div align="right">
+
 [English](README.md) | [Türkçe](README.tr.md)
 
-<div align="center">
-  <img src="docs/screenshots/hero.jpeg" alt="Kairos: Screen Time Tracker" width="800"/>
 </div>
+
+<div align="center">
+
+<img src="docs/screenshots/hero.jpeg" alt="Kairos: Ekran Süresi İzleyici" width="800"/>
 
 # Kairos: Ekran Süresi İzleyici
 
 **Zamanınızın nereye gittiğini bilin. Kontrolü geri kazanın.**
 
-![GitHub Release](https://img.shields.io/github/v/release/osklc/kairos?include_prereleases&style=flat-square&color=blue)
+[![GitHub Release](https://img.shields.io/github/v/release/osklc/kairos?include_prereleases&style=flat-square&color=blue)](https://github.com/osklc/kairos/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square)](https://github.com/osklc/kairos/releases)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-FFC131?style=flat-square&logo=tauri)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/backend-Rust-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-green?style=flat-square)](LICENSE)
 
-[**⬇ İndir: Windows | macOS | Ubuntu**](https://github.com/osklc/kairos/releases/latest)&nbsp;&nbsp;·&nbsp;&nbsp;[Releases](https://github.com/osklc/kairos/releases)&nbsp;&nbsp;·&nbsp;&nbsp;[Report Bug](https://github.com/osklc/kairos/issues)
+[⬇ İndir: Windows | macOS | Linux](https://github.com/osklc/kairos/releases/latest)&nbsp;&nbsp;·&nbsp;&nbsp;[Sürümler](https://github.com/osklc/kairos/releases)&nbsp;&nbsp;·&nbsp;&nbsp;[Hata Bildir](https://github.com/osklc/kairos/issues)
+
+</div>
 
 ---
 
@@ -22,25 +28,10 @@
 
 - [Kairos Nedir?](#kairos-nedir)
 - [✨ Özellikler](#-özellikler)
-- [📸 Ekran Görüntüleri](#-ekran-görüntüleri)
-  - [🏠 Genel Bakış](#-genel-bakış)
-  - [🔔 Akıllı Uygulama Sınıflandırması](#-akıllı-uygulama-sınıflandırması)
-  - [📱 Uygulama Kullanımı](#-uygulama-kullanımı)
-  - [📊 Günlük Grafikler](#-günlük-grafiler)
-  - [⚡ Elektrik Tüketimi](#-elektrik-tüketimi)
-  - [🍅 Pomodoro Zamanlayıcı](#-pomodoro-zamanlayıcı)
-  - [🎵 Odak Sesleri](#-odak-sesleri)
-  - [✅ Yapılacaklar Listesi](#-yapılacaklar-listesi)
-  - [🎨 Temalar](#-temalar)
-- [🎬 Demo Video](#-demo-video)
-- [🏗️ Mimari](#-mimari)
-  - [Temel Tasarım Kararları](#temel-tasarım-kararları)
-  - [Teknoloji Yığını](#teknoloji-yığını)
 - [⚙️ Kurulum](#-kurulum)
-  - [Seçenek 1 — Kurulumcuyu İndir (Önerilen)](#seçenek-1---kurulumcuyu-indir-önerilen)
-  - [Seçenek 2 — Kodu Derle](#seçenek-2---kodu-derle)
 - [🛠️ Yapılandırma](#-yapılandırma)
-- [🗺️ Yol Haritası](#-yol-haritası)
+- [💻 Geliştirme](#-geliştirme)
+- [🏗️ Mimari](#-mimari)
 - [🤝 Katkıda Bulunma](#-katkıda-bulunma)
 - [📄 Lisans](#-lisans)
 
@@ -48,9 +39,12 @@
 
 ## Kairos Nedir?
 
-Kairos, Windows, macOS ve Linux için sistem tepsisinde sessizce çalışan **hafif, gizlilik odaklı bir ekran süresi izleyicisidir**. Gün içinde hangi uygulamalara, web sitelerine ve kategorilere ne kadar zaman harcadığınızı gösterir.
+Kairos, Windows, macOS ve Linux için sistem tepsisinde sessizce çalışan **hafif, gizlilik odaklı bir ekran süresi izleyicisidir**. Gün boyunca hangi uygulamalara, web sitelerine ve kategorilere ne kadar zaman harcadığınızı ayrıntılı olarak gösterir.
 
-Bulut tabanlı rakiplerin aksine, **tüm veriler yerel SQLite veritabanında kalır**. Abonelik, hesap ya da telemetri yoktur. Kairos ayrıca **Pomodoro zamanlayıcı**, **odak sesleri**, **yapılacaklar listesi** ve **canlı enerji tüketim monitörü** ile ekran süresi bilgilerinin çevresel ve finansal etkisini de gösterir.
+Bulut tabanlı rakiplerin aksine **tüm ekran süresi, görev ve kullanım verileriniz cihazınızda** yerel bir SQLite veritabanında saklanır; abonelik veya hesap gerekmez. Kairos ayrıca basit zaman takibinin ötesine geçerek **Pomodoro zamanlayıcı**, **odak sesleri**, **yapılacaklar listesi**, **haftalık/aylık raporlar**, **CSV/JSON dışa aktarma** ve **canlı elektrik tüketim monitörü** sunar.
+
+> [!NOTE]
+> **Gizlilik ve Ağ Kullanımı:** Aktivite geçmişiniz, pencere başlıklarınız, görevleriniz ve ayarlarınız cihazınızdan dışarı çıkmaz. Kairos yalnızca iki bakım amacıyla ağ isteği yapar: GitHub Releases üzerinden yeni sürüm kontrolü (`tauri-plugin-updater`) ve hataları gidermek için anonim çökme raporlaması (Sentry).
 
 ---
 
@@ -60,244 +54,185 @@ Bulut tabanlı rakiplerin aksine, **tüm veriler yerel SQLite veritabanında kal
 |---|---|
 | 🪟 **Otomatik Uygulama Takibi** | Aktif pencereyi her saniye sessizce algılar — manuel giriş gerekmez |
 | 🧠 **Akıllı Sınıflandırma** | Uygulamaları Üretken, Nötr veya Dikkat Dağıtıcı olarak otomatik kategorize eder |
-| 🌐 **Tarayıcı Düzeyinde Ayrıntı** | `Chrome (GitHub)` ile `Chrome (YouTube)` arasını ayırır |
-| ⚡ **Canlı Elektrik Monitörü** | GPU/CPU sensörlerinden veya batarya telemetriden gerçek zamanlı watt tüketimi |
-| 📊 **Günlük Grafikler** | 7‑günlük çubuk grafik, enerji tüketim grafiği ve kategori pasta grafiği |
-| 🍅 **Pomodoro Zamanlayıcı** | Animasyonlu daire, yapılandırılabilir aralıklar ve ara dinlenme takibi |
-| 🎵 **Odak Sesleri** | Yağmur, orman, beyaz gürültü gibi ortam sesleri ve canlı ses görselleştirici |
-| ✅ **Yapılacaklar Listesi** | İstatistiklerin yanına kalıcı bir görev listesi |
+| 🌐 **Tarayıcı Düzeyinde Ayrıntı** | `Chrome (GitHub)` ile `Chrome (YouTube)` oturumlarını birbirinden ayırır |
+| ⚡ **Canlı Elektrik Monitörü** | GPU/CPU sensörlerinden veya batarya telemetrisinden gerçek zamanlı watt tüketimi |
+| 📊 **Günlük, Haftalık ve Aylık Raporlar** | Ekran süresi grafikleri, enerji tüketim grafikleri, kategori dağılımı ve geçmiş özetleri |
+| 📤 **Veri Dışa Aktarma (CSV / JSON)** | Yerel kullanım verilerinizi dilediğiniz zaman dışa aktarın ve yedekleyin |
+| 🍅 **Pomodoro Zamanlayıcı** | Animasyonlu halka, özelleştirilebilir süreler, sesli uyarılar ve mola takibi |
+| 🎵 **Odak Sesleri** | Canlı ses görselleştirici ile ortam sesleri (yağmur, orman, beyaz gürültü) |
+| ✅ **Yapılacaklar Listesi** | İstatistiklerinizin yanında yaşayan kalıcı görev listesi |
 | 🎨 **7 Tema** | Hegemon Classic, Black, Midnight, Nord, Cyberpunk, Rose Pine, Forest |
-| 🌍 **Çok Dilli** | Tam İngilizce ve Türkçe arayüz |
-| 🚀 **Başlangıçta Çalıştır** | Opsiyonel otomatik başlatma — her zaman izleme, her zaman arka planda |
-| 🔒 **%100 Yerel** | Veri hiç buluta gitmez |
-
----
-
-## 📸 Ekran Görüntüleri
-
-### 🏠 Genel Bakış
-> Anlık olarak: aktif pencere, toplam ekran süresi, üretken vs dikkati dağıtıcı oranı, kesinti sayısı ve en uzun oturum.
-
-<img src="docs/screenshots/overview.png" alt="Genel Bakış sayfası" width="760"/>
-
----
-
-### 🔔 Akıllı Uygulama Sınıflandırması
-> Kairos bilinmeyen bir uygulamayı ilk gördüğünde sizi sınıflandırma yapmaya yönlendirir. Seçiminiz kalıcıdır ve sonraki oturumlarda uygulanır.
-
-<video src="https://github.com/user-attachments/assets/1cb44252-4027-4bbb-abe2-e036ccc4b828" controls muted loop autoplay style="max-width: 100%; height: auto;"></video>
-
----
-
-### 📱 Uygulama Kullanımı
-> Gün içinde kullanılan her uygulamanın listesi, harcanan süre ve renk kodlu kategori etiketi.
-
-<img src="docs/screenshots/app-usage.png" alt="App usage list" width="760"/>
-
----
-
-### 📊 Günlük Grafikler
-> Üç grafik bir arada: 7‑günlük çubuk ekran süresi, günlük enerji tüketimi ve bugünün üretken/dikkat dağıtıcı/nötr zaman dağılımı.
-
-<img src="docs/screenshots/daily-charts.png" alt="Daily charts" width="760"/>
-
----
-
-### ⚡ Elektrik Tüketimi
-> Sistem güç tüketimi her 10 saniyede güncellenir. Kairos en doğru kaynağı seçer — laptoplarda batarya, masaüstlerinde NVML/ADL vb.
-
-<video src="https://github.com/user-attachments/assets/b56aa050-e2e9-4450-bceb-989fe5a1b160" controls muted loop autoplay style="max-width: 100%; height: auto;"></video>
-
----
-
-### 🍅 Pomodoro Zamanlayıcı
-> Dairesel geri sayım, otomatik odak → kısa molalar → uzun molalar döngüsü. Tamamlanan oturumlar ve toplam odak süresi otomatik kaydedilir.
-
-<video src="https://github.com/user-attachments/assets/6214010d-d962-4443-aad0-7a0174c980dd" controls muted loop autoplay style="max-width: 100%; height: auto;"></video>
-
----
-
-### 🎵 Odak Sesleri
-> Üç katmanlı ortam sesleri — **Pluvia** (yağmur), **Silva** (orman), **Focus Static** (beyaz gürültü) — bağımsız ses kontrolü ve canlı kanvas ses görselleştirici.
-
-<video src="https://github.com/user-attachments/assets/07b5f763-4c62-453d-93ca-83487076392c" controls loop autoplay style="max-width: 100%; height: auto;"></video>
-
----
-
-### ✅ Yapılacaklar Listesi
-> Görevlerinizi yerel olarak saklayan yerleşik bir liste ile gününüzü düzenleyin.
-
-<img src="docs/screenshots/to-do.png" alt="To-do list" width="760"/>
-
----
-
-### 🎨 Temalar
-> 7 el yapımı tema arasında anında geçiş yapın. Seçiminiz yeniden başlatmalarda kalır.
-
-<video src="https://github.com/user-attachments/assets/7fc48e66-c60b-4fa8-942e-74cebece5c0a" controls muted loop autoplay style="max-width: 100%; height: auto;"></video>
-
----
-
-## 🎬 Demo Video
-> *(Yakında — tüm özelliklerin 3 dakikalık bir tanıtımı)*
-
-[![Demo izleyin](docs/screenshots/hero.jpeg)](https://github.com/osklc/kairos/releases)
-
----
-
-## 🏗️ Mimari
-
-Kairos bir **Tauri 2** uygulamasıdır: Rust backend'i vanilla JS frontend'e sıfır gecikmeli IPC köprüsüyle sunar. Tek bir yerel ikili dosya ve gömülü WebView ile çalışır — Electron ya da Node.js yok.
-
-### Temel Tasarım Kararları
-
-- **≥5 s aralıklarla oturum flush** — izleyici her tick’te `UPDATE sessions SET end_time = now` çalıştırır, böylece kategori değişiklikleri anında grafiklerde yansır.
-- **YouTube zekası** — YouTube sekmeleri başlık anahtar kelimelerine göre sınıflandırılır. Eğitim (`tutorial`, `lecture`…) → Üretken; eğlence (`shorts`, `gameplay`…) → Dikkat Dağıtıcı; belirsiz içerik 2 dk sonrası gözden geçirilir.
-- **Enerji kaynağı önceliği** — batarya → NVML (NVIDIA) → ADL2 (AMD) → LibreHardwareMonitor WMI → WMI GPU kullanım → CPU % × TDP tahmini + 30 W temel tüketim. Buffer aşırı ani dalgalanmaları yumuşatır.
-- **Kapatma davranışı** — `CloseRequested` olayı yakalanır, pencere gizlenir, çıkmaz; izleme her zaman devam eder.
-
-### Teknoloji Yığını
-
-| Katman | Teknoloji |
-|---|---|
-| Uygulama çerçevesi | [Tauri 2](https://tauri.app) |
-| Backend dili | Rust (edition 2021) |
-| Veritabanı | SQLite via `rusqlite` (bundled) |
-| Pencere tespiti | `active-win-pos-rs` |
-| Sistem bilgisi | `sysinfo` |
-| Batarya | `battery` |
-| NVIDIA GPU | `nvml-wrapper` |
-| AMD GPU | `libloading` (ADL2 / `atiadlxx.dll`), `wmi` |
-| Async runtime | `tokio` |
-| Frontend grafik | [Chart.js](https://www.chartjs.org) |
-| Fontlar | [Cinzel](https://fonts.google.com/specimen/Cinzel) + [Inter](https://fonts.google.com/specimen/Inter) |
+| 🌍 **Çift Dil Desteği** | Tam İngilizce ve Türkçe arayüz |
+| 🔄 **Otomatik Güncelleme** | GitHub Releases üzerinden yerleşik sürüm bildirimi ve tek tıkla güncelleme |
+| 🚀 **Başlangıçta Çalıştır** | İsteğe bağlı otomatik başlatma — arka planda kesintisiz takip |
+| 🔒 **Yerel Öncelikli Depolama** | Tüm kullanım verileri yerel SQLite veritabanında — hesap veya bulut senkronizasyonu yok |
 
 ---
 
 ## ⚙️ Kurulum
 
-### Seçenek 1 — Kurulumcuyu İndir (Önerilen)
+İşletim sisteminiz için en güncel kurulum dosyasını [Sürümler](https://github.com/osklc/kairos/releases/latest) sayfasından indirin.
 
-[**Releases**](https://github.com/osklc/kairos/releases/latest) sayfasına gidin ve platformunuza uygun kurulumcuyu indirin:
+### 🪟 Windows
 
-#### 🪟 Windows
-1. `Kairos_x.x.x_x64_en-US.msi` (veya `.exe` kurulumcusunu) indirin.
-2. Kurucuyu çalıştırın.
-> **Windows Güvenliği Notu:** Bu bağımsız açık kaynak proje, ücretli bir sertifika ile dijital olarak imzalanmamıştır; bu nedenle Windows SmartScreen bir uyarı gösterebilir. **Daha fazla bilgi** ve **Yine de çalıştır** seçerek devam edebilirsiniz. Kod tamamen açık kaynaktır ve denetlemeniz mümkündür.
-3. Kairos anında izlemeye başlar ve sistem tepsinizde görünür.
+1. `Kairos_x.x.x_x64_en-US.msi` (veya `.exe` kurulum dosyasını) indirin.
+2. Kurulum dosyasını çalıştırın.
+3. Kairos hemen takibe başlar ve sistem tepsisinde görünür.
 
-#### 🍎 macOS
-1. `Kairos_x.x.x_aarch64.dmg` (Apple Silicon / M1/M2/M3 için) veya `Kairos_x.x.x_x64.dmg` (Intel için) dosyasını indirin.
-2. `.dmg` dosyasını açın ve **Kairos** uygulamasını **Uygulamalar** (Applications) klasörünüze sürükleyin.
-3. İlk açılışta macOS "tanımlanamayan geliştirici" uyarısını geçmek için uygulamaya sağ tıklayıp (veya Control tuşuna basarak) **Aç** (Open) seçeneğini seçin.
+> [!NOTE]
+> **Windows Güvenliği:** Kairos bağımsız ve açık kaynaklı bir proje olduğu ve ücretli bir sertifika ile imzalanmadığı için Windows SmartScreen uyarısı gösterebilir. Devam etmek için **Ek bilgi** → **Yine de çalıştır** adımlarını izleyebilirsiniz.
 
-#### 🐧 Ubuntu / Linux
-* **DEB Paketi (Önerilen):**
+### 🍎 macOS
+
+1. `Kairos_x.x.x_aarch64.dmg` (Apple Silicon) veya `Kairos_x.x.x_x64.dmg` (Intel) dosyasını indirin.
+2. `.dmg` dosyasını açın ve **Kairos** uygulamasını **Uygulamalar (Applications)** klasörüne sürükleyin.
+3. İlk açılışta "tanımlanamayan geliştirici" uyarısını geçmek için **Kairos**'a sağ tıklayıp (veya Control+tık) **Aç** seçeneğini kullanın.
+
+> [!NOTE]
+> **macOS İzinleri:** Aktif pencere algılama özelliği *Sistem Ayarları → Gizlilik ve Güvenlik* altından **Erişilebilirlik (Accessibility)** ve/veya **Ekran Kaydı (Screen Recording)** izni gerektirebilir.
+
+### 🐧 Linux
+
+- **DEB Paketi (Debian / Ubuntu):**
   1. `kairos_x.x.x_amd64.deb` dosyasını indirin.
-  2. Paket yöneticinizle veya terminal üzerinden yükleyin:
+  2. `apt` ile kurun:
      ```bash
-     sudo dpkg -i kairos_*.deb
-     # Veya: sudo apt install ./kairos_*.deb
+     sudo apt install ./kairos_*.deb
      ```
-* **AppImage:**
+- **AppImage:**
   1. `Kairos_x.x.x_amd64.AppImage` dosyasını indirin.
-  2. Çalıştırılabilir yapın ve başlatın:
+  2. Çalıştırma izni verip başlatın:
      ```bash
      chmod +x Kairos_*.AppImage
      ./Kairos_*.AppImage
      ```
 
-> [**⬇ İndir: Windows | macOS | Ubuntu**](https://github.com/osklc/kairos/releases/latest)
-
----
-
-### Seçenek 2 — Kodu Derle
-
-#### Gereksinimler
-
-| Araç | Versiyon | Kurulum |
-|---|---|---|
-| Rust | ≥ 1.78 | [rustup.rs](https://rustup.rs) |
-| Node.js | ≥ 18 | [nodejs.org](https://nodejs.org) |
-| WebView2 | latest | Windows 11 önceden kurulu; Win 10 için [indirin](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) |
-
-#### Adımlar
-
-```powershell
-# 1. Depoyu klonla
-git clone https://github.com/osklc/kairos.git
-cd kairos
-
-# 2. Tauri CLI kur
-npm install
-
-# 3. Geliştirme modunda çalıştır (hot‑reload)
-npm run tauri dev
-
-# 4. Üretim kurulum paketini oluştur
-npm run tauri build
-# Çıktı: src-tauri/target/release/bundle/nsis/Kairos_x.x.x_x64-setup.exe
-```
-
-> **Not:** İlk derlemede Cargo ~200 crate derleyecek; 5‑10 dk sürebilir. Sonraki derlemeler artımlı olur.
-
-#### AMD GPU Güç Okuması (opsiyonel)
-
-Kairos **ADL2** arayüzü (`atiadlxx.dll`) üzerinden AMD GPU gücünü okur. Radeon Software yüklü değilse, WMI‑tabanlı GPU kullanım tahmini devreye girer — manuel yapılandırma gerekmez.
+> [!NOTE]
+> **Linux Görüntü Sunucusu:** Aktif pencere başlığı algılama en iyi **X11** üzerinde çalışır. **Wayland** ortamında kullandığınız masaüstü yöneticisine bağlı olarak pencere başlığı erişimi kısıtlanabilir.
 
 ---
 
 ## 🛠️ Yapılandırma
 
-Tüm ayarlar uygulamanın veri dizininde saklanır:
+Tüm yerel veriler ve ayarlar işletim sisteminizin uygulama veri dizininde saklanır (`tracker.db` — oturumlar, kategoriler, görevler ve tercihleri içeren SQLite veritabanı):
 
-```
-%APPDATA%\\com.osklc.kairos\\
-  tracker.db       ← SQLite veritabanı (oturumlar, kategoriler, ayarlar)
-```
+| Platform | Veri Dizini |
+|---|---|
+| **Windows** | `%APPDATA%\com.osklc.kairos\` |
+| **macOS** | `~/Library/Application Support/com.osklc.kairos/` |
+| **Linux** | `~/.local/share/com.osklc.kairos/` |
 
-Uygulama içindeki **Ayarlar** sayfasından yönetilir:
+Tüm tercihleri uygulama içindeki **Ayarlar** sayfasından yönetebilirsiniz:
 
 | Ayar | Açıklama |
 |---|---|
-| **Tema** | 7 yerleşik temadan seçim |
-| **Dil** | English / Türkçe |
-| **Başlangıçta Çalıştır** | `tauri-plugin-autostart` ile Windows autostart’a kaydet |
-| **Kategori İstemlerini Devre Dışı Bırak** | "Yeni Uygulama Algılandı" modalını gizle |
-| **Uygulamaları Kategorize Et** | Takip edilen herhangi bir uygulamanın kategorisini manuel olarak değiştir |
+| **Tema** | 7 yerleşik temadan birini seçin |
+| **Dil** | İngilizce / Türkçe |
+| **Başlangıçta Çalıştır** | `tauri-plugin-autostart` ile bilgisayar açıldığında otomatik başlatma |
+| **Güncellemeler** | Yeni sürümleri kontrol etme ve uygulama içinden doğrudan güncelleme |
+| **Veri Dışa Aktarma** | Kaydedilen ekran süresi verilerini CSV veya JSON olarak dışa aktarma |
+| **Kategori Sorularını Kapat** | "Yeni Uygulama Algılandı" penceresini gizleme |
+| **Uygulamaları Sınıflandır** | Takip edilen herhangi bir uygulamanın kategorisini manuel olarak değiştirme |
+
+### Donanım Notu: AMD GPU Güç Okuma (Windows)
+
+Kairos, AMD GPU güç tüketimini AMD Radeon Software ile birlikte gelen **ADL2** arayüzü (`atiadlxx.dll`) üzerinden okur. Radeon Software kurulu değilse, herhangi bir manuel ayar gerektirmeden otomatik olarak WMI tabanlı GPU kullanım tahminine geçer.
 
 ---
 
-## 🗺️ Yol Haritası
+## 💻 Geliştirme
 
-- [x] Bilgisayar açıldığında başlatma (Auto-start): Arka planda sessizce başlaması.
-- [x] Auto update kontrolü: Yeni sürüm çıktığında kullanıcıya bildirim verme ve indirme imkanı.
-- [x] Verileri CSV/JSON formatına aktarma: Kullanıcının kendi verisine sahip olması ve yedekleyebilmesi.
-- [ ] Haftalık ve aylık özet raporlar: Verilerin geçmişe dönük analiz edilebilmesi.
-- [ ] Memento Mori Widget: Günün bitimine kalan süreyi gösteren ince, şeffaf ve minimalist bir ilerleme çubuğu.
+Bu bölüm ve sonrası, Kairos'u kaynak koddan derlemek veya projeye katkıda bulunmak isteyen geliştiriciler içindir.
+
+### Gereksinimler
+
+| Araç | Sürüm | Kurulum |
+|---|---|---|
+| Rust | ≥ 1.78 | [rustup.rs](https://rustup.rs) |
+| Node.js | ≥ 18 | [nodejs.org](https://nodejs.org) |
+
+Tauri 2 için platforma özel sistem bağımlılıkları:
+
+- **Windows:** [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Windows 11'de ön yüklüdür) ve Microsoft C++ Build Tools.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Linux (Debian/Ubuntu):**
+  ```bash
+  sudo apt update
+  sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
+
+### Kaynak Koddan Derleme
+
+```bash
+# 1. Depoyu klonlayın
+git clone https://github.com/osklc/kairos.git
+cd kairos
+
+# 2. Frontend ve Tauri CLI bağımlılıklarını yükleyin
+npm install
+
+# 3. Geliştirme modunda çalıştırın (hot-reload)
+npm run tauri dev
+
+# 4. İşletim sisteminiz için üretim paketi oluşturun
+npm run tauri build
+```
+
+> [!NOTE]
+> İlk derlemede Cargo yaklaşık 200 crate derlediği için 5–10 dakika sürebilir. Sonraki derlemeler artımlı (incremental) olarak çok daha hızlı tamamlanır. Oluşturulan kurulum dosyaları `src-tauri/target/release/bundle/` altında yer alır.
+
+---
+
+## 🏗️ Mimari
+
+Kairos bir **Tauri 2** uygulamasıdır: Rust arka ucu, sıfır ek yüklü bir IPC köprüsü üzerinden (`esbuild` ile paketlenen) Vanilla JS ön yüzüne bağlanır. Electron veya gömülü Node.js çalışma zamanı olmadan, yerel WebView kullanan tek bir ikili dosya olarak çalışır.
+
+### Temel Tasarım Kararları
+
+- **≥5 saniyede bir oturum kaydı** — izleyici iş parçacığı aktif oturum için her adımda `UPDATE sessions SET end_time = now` çalıştırır. Oturum ortasında yapılan kategori değişiklikleri grafiklere anında yansır.
+- **YouTube akıllı sınıflandırması** — YouTube içeren tarayıcı oturumları başlık anahtar kelimelerine göre ayrıca sınıflandırılır. Eğitim içerikleri (`tutorial`, `lecture`, `coding`, …) → `Üretken`; eğlence içerikleri (`shorts`, `gameplay`, `trailer`, …) → `Dikkat Dağıtıcı`; belirsiz içerikler ise 2 dakika sonra inceleme için işaretlenir.
+- **Güç kaynağı öncelik sırası** — batarya deşarj hızı (dizüstü) → NVML (NVIDIA GPU) → ADL2 (AMD GPU, `atiadlxx.dll`) → LibreHardwareMonitor WMI → WMI GPU kullanım tahmini → CPU % × TDP tahmini + 30 W taban tüketim. Dairesel tampon (ring buffer), anlık sıçramaların ortalamayı bozmasını engeller.
+- **Tepsiye küçültme (Close-to-tray)** — `CloseRequested` pencere olayı yakalanarak uygulama kapatılmak yerine gizlenir; böylece pencereyi yanlışlıkla kapattığınızda takip kesintiye uğramaz.
+
+### Teknoloji Yığını
+
+| Katman | Teknoloji |
+|---|---|
+| Uygulama çatısı | [Tauri 2](https://tauri.app) (`autostart`, `updater`, `notification`, `dialog`, `single-instance`) |
+| Arka uç dili | Rust (edition 2021) |
+| Veritabanı | `rusqlite` ile SQLite (gömülü, harici kurulum gerektirmez) |
+| Pencere algılama | `active-win-pos-rs` |
+| Sistem ve güç telemetrisi | `sysinfo`, `battery`, `nvml-wrapper`, `libloading` (ADL2), `wmi` |
+| Asenkron çalışma zamanı | `tokio` |
+| Ön yüz ve paketleyici | Vanilla JS, [esbuild](https://esbuild.github.io), [Chart.js](https://www.chartjs.org) |
+| Hata tanılama | Sentry (`sentry`, `@sentry/browser`) |
+| Yazı tipleri | [Cinzel](https://fonts.google.com/specimen/Cinzel) + [Inter](https://fonts.google.com/specimen/Inter) |
 
 ---
 
 ## 🤝 Katkıda Bulunma
 
-Pull request’ler memnuniyetle karşılanır. Büyük değişiklikler öncesinde bir issue açarak neyi değiştirmek istediğinizi tartışın.
+Pull request'ler memnuniyetle karşılanır. Büyük değişiklikler için önce bir issue açarak önerinizi tartışabilirsiniz.
 
 1. Depoyu forklayın
-2. Özellik dalı oluşturun (`git checkout -b feature/harika-özellik`)
-3. Değişiklikleri commit edin (`git commit -m 'feat: harika özellik eklendi'`)
-4. Dalı pushlayın (`git push origin feature/harika-özellik`)
-5. Pull Request açın
+2. Özellik dalınızı oluşturun (`git checkout -b feature/harika-ozellik`)
+3. Değişikliklerinizi commit edin (`git commit -m 'feat: harika özellik ekle'`)
+4. Dalınızı gönderin (`git push origin feature/harika-ozellik`)
+5. Bir Pull Request açın
 
 ---
 
 ## 📄 Lisans
 
-Kairos ücretsiz bir yazılımdır: **GNU General Public License v3.0** altında yeniden dağıtabilir ve/veya değiştirebilirsiniz.
+Kairos özgür yazılımdır; Özgür Yazılım Vakfı (FSF) tarafından yayımlanan **GNU Genel Kamu Lisansı v3.0** koşulları altında yeniden dağıtabilir ve/veya değiştirebilirsiniz.
 
-[LICENSE](LICENSE) dosyasına bakın.
+Tam lisans metni için [LICENSE](LICENSE) dosyasına bakın.
 
 ---
 
 <div align="center">
-  Made with ☕ and Rust  ·  © 2026 osklc
+
+☕ ve Rust ile yapıldı &nbsp;·&nbsp; © 2026 osklc
+
 </div>
