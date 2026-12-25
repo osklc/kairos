@@ -1,11 +1,11 @@
 {
-  "version": "1.7.0",
-  "notes": "See https://github.com/osklc/kairos/releases/tag/v1.7.0 for release notes",
-  "pub_date": "2026-12-08T20:25:34Z",
+  "version": "1.7.1",
+  "notes": "See https://github.com/osklc/kairos/releases/tag/v1.7.1 for release notes",
+  "pub_date": "2026-12-25T10:21:05Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVROGdwQ3ljRzMxL0thWkdzNCsyV29Hd1ErS3VjTUhrUVlzbkZMT3VQbjMrMDhneTNPd0k0UkZaRDB2U0dNbDRKTFJtVG9iN044QlRsdmVFSldRY2NHelZWc2NGdUZ1RXdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzYxNDY3CWZpbGU6S2Fpcm9zXzEuNy4wX3g2NF9lbi1VUy5tc2kKMHZOVFdHcWJjQ2drbURwZkZxYUlnQWdxa0ljYmI5ZGVrN25Ib0RnY042SlpQQ2pYU2M3WkJ0bCswbThVTEd2WGdEU1d1M2NES3pqemZSQTRoekZCQUE9PQo=",
-      "url": "https://github.com/osklc/kairos/releases/download/v1.7.0/Kairos_1.7.0_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVROGdwQ3ljRzMxL0FIdjJzVVN5MmJ1VHZDcFdjUU5UQ3hmQ3poTXg0eUdwU0lhemRJZTVnZ1FSQ1FmZGNpd3NBeUpCdTlibm8wMmQxTU91NzV6S2RHV1YwUkRGUlQzMEEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTkzOTY5CWZpbGU6S2Fpcm9zXzEuNy4xX3g2NF9lbi1VUy5tc2kKUzZ5ejNyTXhCNnQ1RVl3bGVSMU9LMkpnTitCa0hJaEpmMWFRTFFHNzFzKzNSZmZXeVYydW05TU5RQVU2a3kzNlVsR3NuUzBMSWJsRGF6M3V1RGkzQUE9PQo=",
+      "url": "https://github.com/osklc/kairos/releases/download/v1.7.1/Kairos_1.7.1_x64_en-US.msi"
     }
   }
 }
