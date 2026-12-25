@@ -4,17 +4,16 @@ use nvml_wrapper::Nvml;
 use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use chrono::{Utc, Local, Timelike};
-use sysinfo::System;
+use chrono::{Utc, Local, TimeZone, Timelike};
+use sysinfo::{CpuRefreshKind, RefreshKind, System};
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 use std::fs;
 use std::env;
 use regex::Regex;
-use sentry;
 
 #[cfg(target_os = "windows")]
 use wmi::{COMLibrary, WMIConnection};
@@ -23,6 +22,7 @@ use wmi::{COMLibrary, WMIConnection};
 struct ActiveWindowPayload {
     title: String,
     app_name: String,
+    category: String,
 }
 
 #[derive(Serialize)]
@@ -55,6 +55,7 @@ struct CurrentSession {
     category_override: Option<String>,
     needs_review: bool,
     db_id: Option<i64>,
+    override_written: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -174,7 +175,12 @@ fn read_amd_gpu_power_adl() -> Option<f64> {
     }
 
     unsafe extern "C" fn adl_malloc(size: i32) -> *mut c_void {
-        let layout = std::alloc::Layout::from_size_align_unchecked(size as usize, 8);
+        if size <= 0 {
+            return std::ptr::null_mut();
+        }
+        let Some(layout) = std::alloc::Layout::from_size_align(size as usize, 8).ok() else {
+            return std::ptr::null_mut();
+        };
         std::alloc::alloc(layout) as *mut c_void
     }
 
@@ -202,15 +208,10 @@ fn read_amd_gpu_power_adl() -> Option<f64> {
             return None;
         }
 
-        let result_watts: Option<f64> = None;
-
-        // Log all non-zero sensor values on first call only
-        // Scan ALL adapters and ALL 256 sensor slots.
-        // Track the best candidate for each named power sensor.
+        // Scan ALL adapters and track the best candidate for each named power sensor.
         let mut socket_power: Option<f64> = None;   // sensor 16 — preferred (total socket)
         let mut board_power:  Option<f64> = None;   // sensor 44 — preferred (total board)
         let mut gfx_power:    Option<f64> = None;   // sensor 26 — GPU core only (fallback)
-        let mut any_highest:  f64 = 0.0;            // any plausible sensor ≥ 5W
 
         for idx in 0..adapter_count {
             let mut data: ADLPMLogDataOutput = std::mem::zeroed();
@@ -221,16 +222,9 @@ fn read_amd_gpu_power_adl() -> Option<f64> {
             let [v26, _] = data.ul_values[26];
             let [v44, _] = data.ul_values[44];
 
-            if v16 >= 5 && v16 <= 600 { socket_power = Some(v16 as f64); }
-            if v44 >= 5 && v44 <= 600 { board_power  = Some(v44 as f64); }
-            if v26 >= 5 && v26 <= 600 { gfx_power    = Some(v26 as f64); }
-
-            for s in 0..MAX_SENSORS {
-                let [v, _] = data.ul_values[s];
-                if v as f64 > any_highest && v >= 5 && v <= 600 {
-                    any_highest = v as f64;
-                }
-            }
+            if (5..=600).contains(&v16) { socket_power = Some(v16 as f64); }
+            if (5..=600).contains(&v44) { board_power  = Some(v44 as f64); }
+            if (5..=600).contains(&v26) { gfx_power    = Some(v26 as f64); }
         }
 
         destroy(context);
@@ -245,7 +239,7 @@ fn read_amd_gpu_power_adl() -> Option<f64> {
             return Some((w * 2.0).min(600.0));
         }
 
-        result_watts
+        None
     }
 }
 
@@ -372,6 +366,7 @@ fn read_system_power_watts(
     system: &mut System,
     battery_manager: Option<&mut BatteryManager>,
     nvml: Option<&Nvml>,
+    cached_amd_gpu: Option<&str>,
 ) -> (f64, String, String, String, String) {
     let cpu_model = system
         .cpus()
@@ -381,6 +376,27 @@ fn read_system_power_watts(
         .unwrap_or_else(|| "Unknown CPU".to_string());
 
     let mut gpu_model = "Unknown GPU".to_string();
+
+    // Pre-detect GPU model so laptops using battery sensors still report a real GPU model.
+    if let Some(nvml_api) = nvml {
+        if let Ok(device_count) = nvml_api.device_count() {
+            for idx in 0..device_count {
+                if let Ok(device) = nvml_api.device_by_index(idx) {
+                    if let Ok(name) = device.name() {
+                        if !name.trim().is_empty() {
+                            gpu_model = name;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if gpu_model == "Unknown GPU" {
+        if let Some(amd_gpu) = cached_amd_gpu {
+            gpu_model = amd_gpu.to_string();
+        }
+    }
 
     // Detect whether machine has a battery (Laptop) or not (Desktop).
     let mut has_battery = false;
@@ -402,7 +418,7 @@ fn read_system_power_watts(
     // If we have a battery and it reports a discharge rate, prefer battery sensor as full-system consumption.
     if has_battery && any_battery_reporting {
         return (
-            observed_battery_watts as f64,
+            observed_battery_watts,
             "battery-sensor".to_string(),
             cpu_model,
             gpu_model,
@@ -416,10 +432,12 @@ fn read_system_power_watts(
 
     let mut total_watts = estimated_cpu_watts;
     let mut source = String::from("cpu-estimated");
+    let mut has_nvidia_device = false;
 
     // Try NVIDIA GPU first
     if let Some(nvml_api) = nvml {
         if let Ok(device_count) = nvml_api.device_count() {
+            has_nvidia_device = device_count > 0;
             let mut total_gpu_watts = 0.0;
             for idx in 0..device_count {
                 if let Ok(device) = nvml_api.device_by_index(idx) {
@@ -429,12 +447,12 @@ fn read_system_power_watts(
                     let mut graphics_processes = None;
                     let mut compute_processes = None;
 
-                    if gpu_model == "Unknown GPU" {
-                        if let Ok(name) = device.name() {
-                            if !name.trim().is_empty() {
+                    if let Ok(name) = device.name() {
+                        if !name.trim().is_empty() {
+                            if gpu_model == "Unknown GPU" {
                                 gpu_model = name.clone();
-                                device_name = Some(name);
                             }
+                            device_name = Some(name);
                         }
                     }
 
@@ -522,9 +540,9 @@ fn read_system_power_watts(
     }
 
     // Try AMD GPU if NVIDIA not found
-    if gpu_model == "Unknown GPU" {
-        if let Some(amd_gpu) = detect_amd_gpu() {
-            gpu_model = amd_gpu;
+    if !has_nvidia_device {
+        if let Some(amd_gpu) = cached_amd_gpu {
+            gpu_model = amd_gpu.to_string();
 
             let (gpu_power, suffix) = if let Some(w) = read_amd_gpu_power_adl() {
                 (w, "+gpu-adl")
@@ -543,21 +561,26 @@ fn read_system_power_watts(
         }
     }
 
-    // Add base system power draw for desktop components (PSU, motherboard, drives, etc.)
-    let base_draw = 30.0_f64;
+    // Add base system power draw for components (PSU, motherboard, drives, etc.)
+    let base_draw = if has_battery { 12.0_f64 } else { 30.0_f64 };
     total_watts += base_draw;
 
-    // Determine device type
-    let device_type = if has_battery && !any_battery_reporting { "Desktop" } else if has_battery { "Laptop" } else { "Desktop" };
+    // Determine device type based on presence of a battery
+    let device_type = if has_battery { "Laptop" } else { "Desktop" };
 
     (total_watts.max(0.0), source, cpu_model, gpu_model, device_type.to_string())
 }
 
 fn spawn_power_emitter(app_handle: tauri::AppHandle, power_state: PowerMonitorState) {
-    tauri::async_runtime::spawn(async move {
-        let mut system = System::new_all();
+    std::thread::spawn(move || {
+        let mut system = System::new_with_specifics(
+            RefreshKind::new().with_cpu(CpuRefreshKind::everything()),
+        );
+        system.refresh_cpu_usage();
+        std::thread::sleep(Duration::from_millis(200));
 
         let sample_interval_seconds = 10u64;
+        let max_retention_seconds = PowerSmoothingMode::Eco.window_seconds() as i64;
         let mut samples: VecDeque<PowerSample> = VecDeque::new();
 
         // Initialize NVML once and reuse across all iterations
@@ -571,11 +594,29 @@ fn spawn_power_emitter(app_handle: tauri::AppHandle, power_state: PowerMonitorSt
                 None
             }
         };
+
+        let has_nvidia_device = nvml
+            .as_ref()
+            .and_then(|api| api.device_count().ok())
+            .map(|c| c > 0)
+            .unwrap_or(false);
+
+        let cached_amd_gpu = if !has_nvidia_device {
+            detect_amd_gpu()
+        } else {
+            None
+        };
+
         loop {
             let now = Utc::now().timestamp();
             let (watts, source, cpu_model, gpu_model, device_type) = {
                 let mut battery_manager = BatteryManager::new().ok();
-                read_system_power_watts(&mut system, battery_manager.as_mut(), nvml.as_ref())
+                read_system_power_watts(
+                    &mut system,
+                    battery_manager.as_mut(),
+                    nvml.as_ref(),
+                    cached_amd_gpu.as_deref(),
+                )
             };
 
             samples.push_back(PowerSample { ts: now, watts });
@@ -589,17 +630,26 @@ fn spawn_power_emitter(app_handle: tauri::AppHandle, power_state: PowerMonitorSt
             let averaging_window_seconds = smoothing_mode.window_seconds();
 
             while let Some(front) = samples.front() {
-                if now - front.ts > averaging_window_seconds as i64 {
+                if now - front.ts > max_retention_seconds {
                     let _ = samples.pop_front();
                 } else {
                     break;
                 }
             }
 
-            let avg_watts = if samples.is_empty() {
+            let mut window_sum = 0.0;
+            let mut window_count = 0usize;
+            for sample in &samples {
+                if now - sample.ts <= averaging_window_seconds as i64 {
+                    window_sum += sample.watts;
+                    window_count += 1;
+                }
+            }
+
+            let avg_watts = if window_count == 0 {
                 0.0
             } else {
-                samples.iter().map(|sample| sample.watts).sum::<f64>() / samples.len() as f64
+                window_sum / window_count as f64
             };
 
             let payload = PowerUsagePayload {
@@ -608,7 +658,7 @@ fn spawn_power_emitter(app_handle: tauri::AppHandle, power_state: PowerMonitorSt
                 instant_watts: watts,
                 sample_interval_seconds,
                 averaging_window_seconds,
-                sample_count: samples.len(),
+                sample_count: window_count,
                 source,
                 device_type,
                 cpu_model,
@@ -617,7 +667,7 @@ fn spawn_power_emitter(app_handle: tauri::AppHandle, power_state: PowerMonitorSt
             };
 
             let _ = app_handle.emit("power_usage_avg", payload);
-            tokio::time::sleep(Duration::from_secs(sample_interval_seconds)).await;
+            std::thread::sleep(Duration::from_secs(sample_interval_seconds));
         }
     });
 }
@@ -663,6 +713,21 @@ fn send_desktop_notification(app_handle: tauri::AppHandle, title: String, body: 
         .map_err(|error| error.to_string())
 }
 
+fn contains_x_domain(title_lower: &str) -> bool {
+    let bytes = title_lower.as_bytes();
+    let needle = b"x.com";
+    let mut start = 0;
+    while let Some(pos) = title_lower[start..].find("x.com") {
+        let abs_pos = start + pos;
+        let boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
+        if boundary_ok {
+            return true;
+        }
+        start = abs_pos + needle.len();
+    }
+    false
+}
+
 pub fn normalize_app_name(raw_name: &str, title: &str) -> String {
     let raw_lower = raw_name.to_lowercase();
     let title_lower = title.to_lowercase();
@@ -693,15 +758,6 @@ pub fn normalize_app_name(raw_name: &str, title: &str) -> String {
                 s => &format!("{}{}", &s[..1].to_uppercase(), &s[1..]),
             };
             return format!("{} ({})", base_name, site_name);
-        } else if let Some(site) = ["instagram", "facebook", "twitter", "x.com", "tiktok", "reddit", "twitch", "netflix"]
-           .iter().find(|&&k| title_lower.contains(k)) {
-            let site_name = match *site {
-                "x.com" => "Twitter",
-                "twitter" => "Twitter",
-                "tiktok" => "TikTok",
-                s => &format!("{}{}", &s[..1].to_uppercase(), &s[1..]),
-            };
-            return format!("{} ({})", base_name, site_name);
         } else if title_lower.contains("youtube") {
             let is_productive = [
                 "ders", "eğitim", "tutorial", "course", "lecture", "konu anlatımı", "nasıl yapılır",
@@ -720,6 +776,15 @@ pub fn normalize_app_name(raw_name: &str, title: &str) -> String {
             } else {
                 return format!("{} (YouTube)", base_name);
             }
+        } else if let Some(site) = ["instagram", "facebook", "twitter", "x.com", "tiktok", "reddit", "twitch", "netflix"]
+           .iter().find(|&&k| if k == "x.com" { contains_x_domain(&title_lower) } else { title_lower.contains(k) }) {
+            let site_name = match *site {
+                "x.com" => "Twitter",
+                "twitter" => "Twitter",
+                "tiktok" => "TikTok",
+                s => &format!("{}{}", &s[..1].to_uppercase(), &s[1..]),
+            };
+            return format!("{} ({})", base_name, site_name);
         } else {
             return base_name.to_string();
         }
@@ -767,7 +832,11 @@ pub fn normalize_app_name(raw_name: &str, title: &str) -> String {
         return "Windows Shell".to_string();
     }
     
-    let mut cleaned = raw_name.replace(".exe", "");
+    let mut cleaned = if raw_name.len() >= 4 && raw_name[raw_name.len() - 4..].eq_ignore_ascii_case(".exe") {
+        raw_name[..raw_name.len() - 4].to_string()
+    } else {
+        raw_name.to_string()
+    };
     if let Some(first) = cleaned.chars().next() {
         if first.is_lowercase() {
             let mut chars = cleaned.chars();
@@ -814,11 +883,31 @@ pub fn classify_auto_category(app_name: &str) -> &'static str {
 }
 
 pub fn scrub_paths(s: &str) -> String {
-    let re = Regex::new(r"[A-Za-z]:\\[^\s\n]+|/home/[^\s\n]+").unwrap();
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PATH_RE.get_or_init(|| {
+        Regex::new(r"[A-Za-z]:\\[^\s\n]+|/home/[^\s\n]+|/Users/[^\s\n]+").unwrap()
+    });
     re.replace_all(s, "[REDACTED_PATH]").to_string()
 }
 
-fn should_ignore_window(app_name: &str, title: &str) -> bool {
+pub fn is_lock_screen(app_name: &str) -> bool {
+    app_name.to_lowercase().contains("lockapp")
+}
+
+pub fn local_today_start_timestamp() -> i64 {
+    let now = Local::now();
+    let today = now.date_naive();
+    if let Some(midnight) = today.and_hms_opt(0, 0, 0) {
+        match Local.from_local_datetime(&midnight) {
+            chrono::LocalResult::Single(dt) => return dt.timestamp(),
+            chrono::LocalResult::Ambiguous(dt, _) => return dt.timestamp(),
+            chrono::LocalResult::None => {}
+        }
+    }
+    now.timestamp() - (now.num_seconds_from_midnight() as i64)
+}
+
+pub fn should_ignore_window(app_name: &str, title: &str) -> bool {
     let name_lower = app_name.to_lowercase();
     let title_lower = title.to_lowercase();
     
@@ -867,14 +956,28 @@ fn should_ignore_window(app_name: &str, title: &str) -> bool {
     false
 }
 
+fn open_db(app_handle: &tauri::AppHandle) -> Result<Connection, String> {
+    let app_data_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
+    let db_path = app_data_dir.join("tracker.db");
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
 fn init_db(app_handle: &tauri::AppHandle) -> SqlResult<Connection> {
-    let app_data_dir = app_handle.path().app_data_dir().expect("Failed to get app data dir");
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     if !app_data_dir.exists() {
-        fs::create_dir_all(&app_data_dir).expect("Failed to create app data dir");
+        fs::create_dir_all(&app_data_dir)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     }
     
     let db_path = app_data_dir.join("tracker.db");
     let conn = Connection::open(db_path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     
     conn.execute(
         "CREATE TABLE IF NOT EXISTS sessions (
@@ -897,6 +1000,11 @@ fn init_db(app_handle: &tauri::AppHandle) -> SqlResult<Connection> {
     let _ = conn.execute("ALTER TABLE sessions ADD COLUMN needs_review BOOLEAN DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE sessions ADD COLUMN window_title TEXT", []);
 
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(start_time)", []);
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_end_time ON sessions(end_time)", []);
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_app_name ON sessions(app_name)", []);
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_needs_review ON sessions(needs_review)", []);
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
@@ -917,16 +1025,42 @@ fn init_db(app_handle: &tauri::AppHandle) -> SqlResult<Connection> {
     Ok(conn)
 }
 
+fn finalize_session(conn: &Connection, mut session: CurrentSession, end_ts: i64) {
+    let safe_end = end_ts.max(session.start_time);
+    let duration = safe_end - session.start_time;
+    if duration >= 5 {
+        if session.is_youtube
+            && session.category_override.is_none()
+            && duration > 120
+            && session.app_name.ends_with("(YouTube)")
+        {
+            session.category_override = Some("neutral".to_string());
+            session.needs_review = true;
+        }
+
+        if let Some(id) = session.db_id {
+            let _ = conn.execute(
+                "UPDATE sessions
+                 SET end_time = ?1,
+                     window_title = ?2,
+                     category_override = COALESCE(category_override, ?3),
+                     needs_review = CASE WHEN category_override IS NULL AND ?4 = 1 THEN 1 ELSE needs_review END
+                 WHERE id = ?5",
+                params![safe_end, session.last_title, session.category_override, session.needs_review, id],
+            );
+        } else {
+            let _ = conn.execute(
+                "INSERT INTO sessions (app_name, start_time, end_time, window_title, category_override, needs_review) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![session.app_name, session.start_time, safe_end, session.last_title, session.category_override, session.needs_review],
+            );
+        }
+    }
+}
+
 #[tauri::command]
 fn get_today_summary(app_handle: tauri::AppHandle) -> Result<TodaySummary, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
-
-    let today_start = Local::now()
-        .with_hour(0).unwrap()
-        .with_minute(0).unwrap()
-        .with_second(0).unwrap()
-        .timestamp();
+    let conn = open_db(&app_handle)?;
+    let today_start = local_today_start_timestamp();
     
     let mut total_stmt = conn.prepare(
         "SELECT COALESCE(SUM(end_time - MAX(start_time, ?1)), 0)
@@ -977,8 +1111,7 @@ struct PendingReview {
 
 #[tauri::command]
 fn get_pending_reviews(app_handle: tauri::AppHandle) -> Result<Vec<PendingReview>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
     
     let mut stmt = conn.prepare("SELECT id, app_name, window_title, (end_time - start_time) as duration FROM sessions WHERE needs_review = 1 ORDER BY id DESC").map_err(|e| e.to_string())?;
     
@@ -992,10 +1125,8 @@ fn get_pending_reviews(app_handle: tauri::AppHandle) -> Result<Vec<PendingReview
     }).map_err(|e| e.to_string())?;
     
     let mut reviews = Vec::new();
-    for row in rows {
-        if let Ok(val) = row {
-            reviews.push(val);
-        }
+    for val in rows.flatten() {
+        reviews.push(val);
     }
     
     Ok(reviews)
@@ -1003,8 +1134,7 @@ fn get_pending_reviews(app_handle: tauri::AppHandle) -> Result<Vec<PendingReview
 
 #[tauri::command]
 fn resolve_review(app_handle: tauri::AppHandle, id: i64, category: String) -> Result<(), String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
     
     conn.execute(
         "UPDATE sessions SET category_override = ?1, needs_review = 0 WHERE id = ?2",
@@ -1016,8 +1146,7 @@ fn resolve_review(app_handle: tauri::AppHandle, id: i64, category: String) -> Re
 
 #[tauri::command]
 fn get_sessions(app_handle: tauri::AppHandle) -> Result<String, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
     
     let mut stmt = conn.prepare("SELECT id, app_name, start_time, end_time FROM sessions ORDER BY id DESC LIMIT 10").map_err(|e| e.to_string())?;
     
@@ -1032,10 +1161,8 @@ fn get_sessions(app_handle: tauri::AppHandle) -> Result<String, String> {
     }).map_err(|e| e.to_string())?;
     
     let mut result = Vec::new();
-    for row in rows {
-        if let Ok(val) = row {
-            result.push(val);
-        }
+    for val in rows.flatten() {
+        result.push(val);
     }
     
     Ok(result.join("\n"))
@@ -1049,8 +1176,7 @@ struct AppCategory {
 
 #[tauri::command]
 fn get_all_apps(app_handle: tauri::AppHandle) -> Result<Vec<AppCategory>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT a.app_name, COALESCE(c.category, 'uncategorized') as category 
@@ -1071,10 +1197,8 @@ fn get_all_apps(app_handle: tauri::AppHandle) -> Result<Vec<AppCategory>, String
     }).map_err(|e| e.to_string())?;
 
     let mut apps = Vec::new();
-    for row in rows {
-        if let Ok(app) = row {
-            apps.push(app);
-        }
+    for app in rows.flatten() {
+        apps.push(app);
     }
     
     Ok(apps)
@@ -1082,8 +1206,7 @@ fn get_all_apps(app_handle: tauri::AppHandle) -> Result<Vec<AppCategory>, String
 
 #[tauri::command]
 fn set_app_category(app_handle: tauri::AppHandle, app_name: String, category: String) -> Result<(), String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     conn.execute(
         "INSERT OR REPLACE INTO app_categories (app_name, category) VALUES (?1, ?2)",
@@ -1101,14 +1224,8 @@ struct AppUsage {
 
 #[tauri::command]
 fn get_app_usage(app_handle: tauri::AppHandle) -> Result<Vec<AppUsage>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
-
-    let today_start = Local::now()
-        .with_hour(0).unwrap()
-        .with_minute(0).unwrap()
-        .with_second(0).unwrap()
-        .timestamp();
+    let conn = open_db(&app_handle)?;
+    let today_start = local_today_start_timestamp();
 
     let mut stmt = conn.prepare(
         "SELECT app_name, SUM(end_time - MAX(start_time, ?1)) as duration 
@@ -1127,10 +1244,8 @@ fn get_app_usage(app_handle: tauri::AppHandle) -> Result<Vec<AppUsage>, String> 
     }).map_err(|e| e.to_string())?;
 
     let mut usages = Vec::new();
-    for row in rows {
-        if let Ok(usage) = row {
-            usages.push(usage);
-        }
+    for usage in rows.flatten() {
+        usages.push(usage);
     }
     
     Ok(usages)
@@ -1145,8 +1260,7 @@ struct AppLimit {
 
 #[tauri::command]
 fn get_app_limits(app_handle: tauri::AppHandle) -> Result<Vec<AppLimit>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT app_name, max_minutes, notify_enabled FROM app_limits ORDER BY app_name ASC"
@@ -1161,10 +1275,8 @@ fn get_app_limits(app_handle: tauri::AppHandle) -> Result<Vec<AppLimit>, String>
     }).map_err(|e| e.to_string())?;
 
     let mut limits = Vec::new();
-    for row in rows {
-        if let Ok(limit) = row {
-            limits.push(limit);
-        }
+    for limit in rows.flatten() {
+        limits.push(limit);
     }
     Ok(limits)
 }
@@ -1176,8 +1288,7 @@ fn set_app_limit(
     max_minutes: i64,
     notify_enabled: bool,
 ) -> Result<(), String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     if max_minutes <= 0 {
         conn.execute(
@@ -1196,8 +1307,7 @@ fn set_app_limit(
 
 #[tauri::command]
 fn delete_app_limit(app_handle: tauri::AppHandle, app_name: String) -> Result<(), String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     conn.execute(
         "DELETE FROM app_limits WHERE app_name = ?1",
@@ -1209,14 +1319,14 @@ fn delete_app_limit(app_handle: tauri::AppHandle, app_name: String) -> Result<()
 
 #[tauri::command]
 fn get_daily_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT day, total_duration FROM (
             SELECT strftime('%Y-%m-%d', datetime(start_time, 'unixepoch', 'localtime')) as day, 
                    SUM(end_time - start_time) as total_duration 
             FROM sessions 
+            WHERE end_time > start_time
             GROUP BY day 
             ORDER BY day DESC 
             LIMIT 7
@@ -1231,24 +1341,22 @@ fn get_daily_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, Strin
     }).map_err(|e| e.to_string())?;
 
     let mut stats = Vec::new();
-    for row in rows {
-        if let Ok(stat) = row {
-            stats.push(stat);
-        }
+    for stat in rows.flatten() {
+        stats.push(stat);
     }
     Ok(stats)
 }
 
 #[tauri::command]
 fn get_weekly_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT week, total_duration FROM (
             SELECT strftime('%Y-%W', datetime(start_time, 'unixepoch', 'localtime')) as week, 
                    SUM(end_time - start_time) as total_duration 
             FROM sessions 
+            WHERE end_time > start_time
             GROUP BY week 
             ORDER BY week DESC 
             LIMIT 12
@@ -1263,24 +1371,22 @@ fn get_weekly_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, Stri
     }).map_err(|e| e.to_string())?;
 
     let mut stats = Vec::new();
-    for row in rows {
-        if let Ok(stat) = row {
-            stats.push(stat);
-        }
+    for stat in rows.flatten() {
+        stats.push(stat);
     }
     Ok(stats)
 }
 
 #[tauri::command]
 fn get_monthly_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT month, total_duration FROM (
             SELECT strftime('%Y-%m', datetime(start_time, 'unixepoch', 'localtime')) as month, 
                    SUM(end_time - start_time) as total_duration 
             FROM sessions 
+            WHERE end_time > start_time
             GROUP BY month 
             ORDER BY month DESC 
             LIMIT 12
@@ -1295,10 +1401,8 @@ fn get_monthly_stats(app_handle: tauri::AppHandle) -> Result<Vec<DailyStat>, Str
     }).map_err(|e| e.to_string())?;
 
     let mut stats = Vec::new();
-    for row in rows {
-        if let Ok(stat) = row {
-            stats.push(stat);
-        }
+    for stat in rows.flatten() {
+        stats.push(stat);
     }
     Ok(stats)
 }
@@ -1309,15 +1413,14 @@ fn get_stats_for_range(
     start_timestamp: i64,
     end_timestamp: i64,
 ) -> Result<Vec<DailyStat>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut stmt = conn.prepare(
         "SELECT day, total_duration FROM (
-            SELECT strftime('%Y-%m-%d', datetime(start_time, 'unixepoch', 'localtime')) as day, 
-                   SUM(end_time - start_time) as total_duration 
+            SELECT strftime('%Y-%m-%d', datetime(MAX(start_time, ?1), 'unixepoch', 'localtime')) as day, 
+                   SUM(MIN(end_time, ?2) - MAX(start_time, ?1)) as total_duration 
             FROM sessions 
-            WHERE start_time >= ?1 AND start_time <= ?2
+            WHERE end_time > ?1 AND start_time < ?2 AND end_time > start_time
             GROUP BY day 
          ) ORDER BY day ASC"
     ).map_err(|e| e.to_string())?;
@@ -1330,10 +1433,8 @@ fn get_stats_for_range(
     }).map_err(|e| e.to_string())?;
 
     let mut stats = Vec::new();
-    for row in rows {
-        if let Ok(stat) = row {
-            stats.push(stat);
-        }
+    for stat in rows.flatten() {
+        stats.push(stat);
     }
     Ok(stats)
 }
@@ -1344,36 +1445,35 @@ fn get_range_summary(
     start_timestamp: i64,
     end_timestamp: i64,
 ) -> Result<TodaySummary, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     let mut total_stmt = conn.prepare(
-        "SELECT SUM(end_time - start_time) 
+        "SELECT COALESCE(SUM(MIN(end_time, ?2) - MAX(start_time, ?1)), 0)
          FROM sessions 
-         WHERE start_time >= ?1 AND start_time <= ?2"
+         WHERE end_time > ?1 AND start_time < ?2 AND end_time > start_time"
     ).map_err(|e| e.to_string())?;
     let total_screen_time_seconds: i64 = total_stmt.query_row(params![start_timestamp, end_timestamp], |row| row.get(0)).unwrap_or(0);
 
     let mut longest_stmt = conn.prepare(
-        "SELECT MAX(end_time - start_time) 
+        "SELECT COALESCE(MAX(MIN(end_time, ?2) - MAX(start_time, ?1)), 0)
          FROM sessions 
-         WHERE start_time >= ?1 AND start_time <= ?2"
+         WHERE end_time > ?1 AND start_time < ?2 AND end_time > start_time"
     ).map_err(|e| e.to_string())?;
     let longest_session_seconds: i64 = longest_stmt.query_row(params![start_timestamp, end_timestamp], |row| row.get(0)).unwrap_or(0);
 
     let mut prod_stmt = conn.prepare(
-        "SELECT SUM(s.end_time - s.start_time) 
+        "SELECT COALESCE(SUM(MIN(s.end_time, ?2) - MAX(s.start_time, ?1)), 0)
          FROM sessions s
          LEFT JOIN app_categories c ON s.app_name = c.app_name
-         WHERE s.start_time >= ?1 AND s.start_time <= ?2 AND COALESCE(s.category_override, c.category) = 'productive'"
+         WHERE s.end_time > ?1 AND s.start_time < ?2 AND s.end_time > s.start_time AND COALESCE(s.category_override, c.category) = 'productive'"
     ).map_err(|e| e.to_string())?;
     let productive_time_seconds: i64 = prod_stmt.query_row(params![start_timestamp, end_timestamp], |row| row.get(0)).unwrap_or(0);
 
     let mut dist_stmt = conn.prepare(
-        "SELECT SUM(s.end_time - s.start_time) 
+        "SELECT COALESCE(SUM(MIN(s.end_time, ?2) - MAX(s.start_time, ?1)), 0)
          FROM sessions s
          LEFT JOIN app_categories c ON s.app_name = c.app_name
-         WHERE s.start_time >= ?1 AND s.start_time <= ?2 AND COALESCE(s.category_override, c.category) = 'distracting'"
+         WHERE s.end_time > ?1 AND s.start_time < ?2 AND s.end_time > s.start_time AND COALESCE(s.category_override, c.category) = 'distracting'"
     ).map_err(|e| e.to_string())?;
     let distracting_time_seconds: i64 = dist_stmt.query_row(params![start_timestamp, end_timestamp], |row| row.get(0)).unwrap_or(0);
 
@@ -1395,8 +1495,7 @@ struct ProductivityStreak {
 
 #[tauri::command]
 fn get_productivity_streak(app_handle: tauri::AppHandle) -> Result<ProductivityStreak, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
 
     // 1. Daily streak: consecutive local dates ending at today (or yesterday) with >= 1800s productive time
     let mut day_stmt = conn.prepare(
@@ -1412,10 +1511,8 @@ fn get_productivity_streak(app_handle: tauri::AppHandle) -> Result<ProductivityS
 
     let mut qualifying_days = std::collections::HashSet::new();
     let day_rows = day_stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-    for r in day_rows {
-        if let Ok(day_str) = r {
-            qualifying_days.insert(day_str);
-        }
+    for day_str in day_rows.flatten() {
+        qualifying_days.insert(day_str);
     }
 
     let today_date = Local::now().date_naive();
@@ -1435,11 +1532,7 @@ fn get_productivity_streak(app_handle: tauri::AppHandle) -> Result<ProductivityS
     }
 
     // 2. Today's continuous focus blocks (productive sessions merged if gap <= 300s)
-    let today_start = Local::now()
-        .with_hour(0).unwrap()
-        .with_minute(0).unwrap()
-        .with_second(0).unwrap()
-        .timestamp();
+    let today_start = local_today_start_timestamp();
     let now_ts = Utc::now().timestamp();
 
     let mut sess_stmt = conn.prepare(
@@ -1463,29 +1556,27 @@ fn get_productivity_streak(app_handle: tauri::AppHandle) -> Result<ProductivityS
     let mut current_block_sec = 0i64;
     let mut last_prod_end: Option<i64> = None;
 
-    for r in sess_rows {
-        if let Ok((s_start, s_end, cat)) = r {
-            let dur = (s_end - s_start).max(0);
-            if cat == "productive" {
-                if let Some(prev_end) = last_prod_end {
-                    if s_start - prev_end <= 300 {
-                        current_block_sec += dur;
-                    } else {
-                        current_block_sec = dur;
-                    }
+    for (s_start, s_end, cat) in sess_rows.flatten() {
+        let dur = (s_end - s_start).max(0);
+        if cat == "productive" {
+            if let Some(prev_end) = last_prod_end {
+                if s_start - prev_end <= 300 {
+                    current_block_sec += dur;
                 } else {
                     current_block_sec = dur;
                 }
-                last_prod_end = Some(s_end);
-                if current_block_sec > best_block_sec {
-                    best_block_sec = current_block_sec;
-                }
             } else {
-                // Non-productive session longer than 60s breaks the focus block
-                if dur > 60 {
-                    current_block_sec = 0;
-                    last_prod_end = None;
-                }
+                current_block_sec = dur;
+            }
+            last_prod_end = Some(s_end);
+            if current_block_sec > best_block_sec {
+                best_block_sec = current_block_sec;
+            }
+        } else {
+            // Non-productive session longer than 60s breaks the focus block
+            if dur > 60 {
+                current_block_sec = 0;
+                last_prod_end = None;
             }
         }
     }
@@ -1521,21 +1612,23 @@ fn get_sentry_dsn() -> Option<String> {
 #[tauri::command]
 fn send_manual_bug_report(description: String, email: Option<String>) -> Result<(), String> {
     let scrubbed = scrub_paths(&description);
-    if let Some(e) = email {
-        let e2 = scrub_paths(&e);
-        sentry::configure_scope(|scope| {
-            scope.set_tag("user_email", &e2);
-        });
-    }
-    // Send as a simple message to Sentry (privacy-first: description is scrubbed)
-    sentry::capture_message(&scrubbed, sentry::Level::Error);
+    let scrubbed_email = email.map(|e| scrub_paths(&e));
+    sentry::with_scope(
+        |scope| {
+            if let Some(ref e2) = scrubbed_email {
+                scope.set_tag("user_email", e2);
+            }
+        },
+        || {
+            sentry::capture_message(&scrubbed, sentry::Level::Error);
+        },
+    );
     Ok(())
 }
 
 #[tauri::command]
 fn get_setting(app_handle: tauri::AppHandle, key: String) -> Result<Option<String>, String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
     let result: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -1548,8 +1641,7 @@ fn get_setting(app_handle: tauri::AppHandle, key: String) -> Result<Option<Strin
 
 #[tauri::command]
 fn set_setting(app_handle: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
-    let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&app_handle)?;
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
         params![key, value],
@@ -1637,7 +1729,6 @@ async fn install_update(app_handle: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn export_data(app_handle: tauri::AppHandle, format: String) -> Result<Option<String>, String> {
-    use tauri::Manager;
     use tauri_plugin_dialog::DialogExt;
     use std::fs;
 
@@ -1650,8 +1741,7 @@ async fn export_data(app_handle: tauri::AppHandle, format: String) -> Result<Opt
     }
 
     let sessions = {
-        let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-        let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
+        let conn = open_db(&app_handle)?;
         
         let mut stmt = conn.prepare(
             "SELECT s.id, s.app_name, s.start_time, s.end_time, COALESCE(s.category_override, c.category, 'uncategorized') as category 
@@ -1681,26 +1771,27 @@ async fn export_data(app_handle: tauri::AppHandle, format: String) -> Result<Opt
     if format == "csv" {
         output.push_str("ID,App Name,Start Time,End Time,Category\n");
         for s in sessions {
-            let safe_app_name = s.app_name.replace("\"", "\"\"");
+            let safe_app_name = s
+                .app_name
+                .replace(['\r', '\n'], " ")
+                .replace('"', "\"\"");
             let end_time_str = s.end_time.map(|v| v.to_string()).unwrap_or_default();
             output.push_str(&format!("{},\"{}\",{},{},{}\n", s.id, safe_app_name, s.start_time, end_time_str, s.category));
         }
     } else if format == "json" {
-        output.push_str("[\n");
-        for (i, s) in sessions.iter().enumerate() {
-            if i > 0 {
-                output.push_str(",\n");
-            }
-            let obj = serde_json::json!({
-                "id": s.id,
-                "app_name": s.app_name,
-                "start_time": s.start_time,
-                "end_time": s.end_time,
-                "category": s.category,
-            });
-            output.push_str(&obj.to_string());
-        }
-        output.push_str("\n]");
+        let json_items: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "app_name": s.app_name,
+                    "start_time": s.start_time,
+                    "end_time": s.end_time,
+                    "category": s.category,
+                })
+            })
+            .collect();
+        output = serde_json::to_string_pretty(&json_items).map_err(|e| e.to_string())?;
     } else {
         return Err("Invalid format".to_string());
     }
@@ -1814,6 +1905,7 @@ pub fn run() {
                         "show" => {
                             if let Some(window) = app.get_webview_window("main") {
                                 let _ = window.show();
+                                let _ = window.unminimize();
                                 let _ = window.set_focus();
                             }
                         }
@@ -1828,6 +1920,7 @@ pub fn run() {
                         let app = tray.app_handle();
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
+                            let _ = window.unminimize();
                             let _ = window.set_focus();
                         }
                     }
@@ -1852,36 +1945,19 @@ pub fn run() {
                 let conn = init_db(&app_handle).expect("Failed to initialize DB");
                 let mut current_session: Option<CurrentSession> = None;
                 let mut last_tick = Utc::now().timestamp();
+                let mut ignored_since: Option<i64> = None;
+                let mut consecutive_empty_ticks: u32 = 0;
                 
                 loop {
                     let now = Utc::now().timestamp();
 
                     // Detect system sleep / hibernation (>30s jump in a 1-3s loop)
                     if now - last_tick > 30 {
-                        if let Some(mut session) = current_session.take() {
-                            let safe_end = last_tick.max(session.start_time);
-                            let duration = safe_end - session.start_time;
-                            if duration >= 5 {
-                                if session.is_youtube && session.category_override.is_none() && duration > 120 {
-                                    if session.app_name.ends_with("(YouTube)") {
-                                        session.category_override = Some("neutral".to_string());
-                                        session.needs_review = true;
-                                    }
-                                }
-
-                                if let Some(id) = session.db_id {
-                                    let _ = conn.execute(
-                                        "UPDATE sessions SET end_time = ?1, window_title = ?2, category_override = ?3, needs_review = ?4 WHERE id = ?5",
-                                        params![safe_end, session.last_title, session.category_override, session.needs_review, id],
-                                    );
-                                } else {
-                                    let _ = conn.execute(
-                                        "INSERT INTO sessions (app_name, start_time, end_time, window_title, category_override, needs_review) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                                        params![session.app_name, session.start_time, safe_end, session.last_title, session.category_override, session.needs_review],
-                                    );
-                                }
-                            }
+                        if let Some(session) = current_session.take() {
+                            finalize_session(&conn, session, last_tick);
                         }
+                        ignored_since = None;
+                        consecutive_empty_ticks = 0;
                         let _ = app_handle.emit("system_sleep_detected", now - last_tick);
                         last_tick = now;
                         std::thread::sleep(Duration::from_secs(1));
@@ -1891,25 +1967,93 @@ pub fn run() {
                     let active_window = get_active_window().ok();
                     
                     let mut changed = false;
-                    let mut new_app_name = String::new();
+                    let new_app_name;
                     
                     if let Some(window) = &active_window {
+                        consecutive_empty_ticks = 0;
                         let raw_name = &window.app_name;
                         let raw_title = &window.title;
                         
-                        if should_ignore_window(raw_name, raw_title) {
+                        if is_lock_screen(raw_name) {
+                            if let Some(session) = current_session.take() {
+                                finalize_session(&conn, session, last_tick);
+                            }
+                            ignored_since = None;
                             last_tick = now;
-                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            std::thread::sleep(Duration::from_secs(1));
                             continue;
                         }
                         
+                        if should_ignore_window(raw_name, raw_title) {
+                            let since = *ignored_since.get_or_insert(last_tick);
+                            if now - since > 15 {
+                                if let Some(session) = current_session.take() {
+                                    finalize_session(&conn, session, since);
+                                }
+                            }
+                            last_tick = now;
+                            std::thread::sleep(Duration::from_secs(1));
+                            continue;
+                        }
+                        
+                        ignored_since = None;
                         new_app_name = normalize_app_name(raw_name, raw_title);
                         
+                        let existing_category: Option<String> = conn
+                            .query_row(
+                                "SELECT category FROM app_categories WHERE app_name = ?1",
+                                params![&new_app_name],
+                                |row| row.get(0),
+                            )
+                            .ok();
+
+                        let resolved_category = if let Some(cat) = existing_category {
+                            cat
+                        } else {
+                            let auto_category = classify_auto_category(&new_app_name);
+                            let _ = conn.execute(
+                                "INSERT INTO app_categories (app_name, category) VALUES (?1, ?2)",
+                                params![&new_app_name, auto_category],
+                            );
+
+                            if auto_category == "uncategorized" {
+                                let popup_enabled: bool = conn
+                                    .query_row(
+                                        "SELECT value FROM settings WHERE key = 'enable_classification_popup'",
+                                        [],
+                                        |row| row.get::<_, String>(0),
+                                    )
+                                    .map(|val| val == "true")
+                                    .unwrap_or(true);
+
+                                if popup_enabled {
+                                    let _ = app_handle.emit("ask_category", AskCategoryPayload { app_name: new_app_name.clone() });
+                                }
+                            }
+
+                            auto_category.to_string()
+                        };
+
                         let payload = ActiveWindowPayload {
                             title: window.title.clone(),
                             app_name: new_app_name.clone(),
+                            category: resolved_category,
                         };
                         let _ = app_handle.emit("active_window", payload);
+                    } else {
+                        consecutive_empty_ticks += 1;
+                        if consecutive_empty_ticks < 3 {
+                            last_tick = now;
+                            std::thread::sleep(Duration::from_secs(1));
+                            continue;
+                        }
+                        if let Some(session) = current_session.take() {
+                            finalize_session(&conn, session, last_tick);
+                        }
+                        ignored_since = None;
+                        last_tick = now;
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
                     }
                     
                     if let Some(session) = &mut current_session {
@@ -1936,26 +2080,33 @@ pub fn run() {
                             }
 
                             // Periodically update DB so current session time is always visible
+                            // (Do not mark needs_review until session finalizes to avoid overwriting user resolutions)
                             let duration = now - session.start_time;
                             if duration >= 5 {
-                                if session.is_youtube && session.category_override.is_none() && duration > 120 {
-                                    if session.app_name.ends_with("(YouTube)") {
-                                        session.category_override = Some("neutral".to_string());
-                                        session.needs_review = true;
-                                    }
-                                }
-
                                 if let Some(id) = session.db_id {
-                                    let _ = conn.execute(
-                                        "UPDATE sessions SET end_time = ?1, window_title = ?2, category_override = ?3, needs_review = ?4 WHERE id = ?5",
-                                        params![now, session.last_title, session.category_override, session.needs_review, id],
-                                    );
+                                    if session.category_override.is_some() && !session.override_written {
+                                        let _ = conn.execute(
+                                            "UPDATE sessions
+                                             SET end_time = ?1,
+                                                 window_title = ?2,
+                                                 category_override = COALESCE(category_override, ?3)
+                                             WHERE id = ?4",
+                                            params![now, session.last_title, session.category_override, id],
+                                        );
+                                        session.override_written = true;
+                                    } else {
+                                        let _ = conn.execute(
+                                            "UPDATE sessions SET end_time = ?1, window_title = ?2 WHERE id = ?3",
+                                            params![now, session.last_title, id],
+                                        );
+                                    }
                                 } else {
                                     let _ = conn.execute(
                                         "INSERT INTO sessions (app_name, start_time, end_time, window_title, category_override, needs_review) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                                        params![session.app_name, session.start_time, now, session.last_title, session.category_override, session.needs_review],
+                                        params![session.app_name, session.start_time, now, session.last_title, session.category_override, false],
                                     );
                                     session.db_id = Some(conn.last_insert_rowid());
+                                    session.override_written = session.category_override.is_some();
                                 }
                             }
                         }
@@ -1964,63 +2115,11 @@ pub fn run() {
                     }
                     
                     if changed {
-                        if let Some(mut session) = current_session.take() {
-                            let duration = now - session.start_time;
-                            if duration >= 5 {
-                                if session.is_youtube && session.category_override.is_none() && duration > 120 {
-                                    if session.app_name.ends_with("(YouTube)") {
-                                        session.category_override = Some("neutral".to_string());
-                                        session.needs_review = true;
-                                    }
-                                }
-
-                                if let Some(id) = session.db_id {
-                                    let _ = conn.execute(
-                                        "UPDATE sessions SET end_time = ?1, window_title = ?2, category_override = ?3, needs_review = ?4 WHERE id = ?5",
-                                        params![now, session.last_title, session.category_override, session.needs_review, id],
-                                    );
-                                } else {
-                                    let _ = conn.execute(
-                                        "INSERT INTO sessions (app_name, start_time, end_time, window_title, category_override, needs_review) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                                        params![session.app_name, session.start_time, now, session.last_title, session.category_override, session.needs_review],
-                                    );
-                                }
-                            }
+                        if let Some(session) = current_session.take() {
+                            finalize_session(&conn, session, now);
                         }
                         
                         if !new_app_name.is_empty() {
-                            let count: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM app_categories WHERE app_name = ?1",
-                                params![&new_app_name],
-                                |row| row.get(0)
-                            ).unwrap_or(0);
-
-                            if count == 0 {
-                                let auto_category = classify_auto_category(&new_app_name);
-                                
-                                let _ = conn.execute(
-                                    "INSERT INTO app_categories (app_name, category) VALUES (?1, ?2)",
-                                    params![&new_app_name, auto_category]
-                                );
-
-                                if auto_category == "uncategorized" {
-                                    let popup_enabled = (|| {
-                                        let db_path = app_handle.path().app_data_dir().unwrap().join("tracker.db");
-                                        let conn = Connection::open(db_path).ok()?;
-                                        let val: String = conn.query_row(
-                                            "SELECT value FROM settings WHERE key = 'enable_classification_popup'",
-                                            [],
-                                            |row| row.get(0)
-                                        ).unwrap_or_else(|_| "true".to_string());
-                                        Some(val == "true")
-                                    })().unwrap_or(true);
-
-                                    if popup_enabled {
-                                        let _ = app_handle.emit("ask_category", AskCategoryPayload { app_name: new_app_name.clone() });
-                                    }
-                                }
-                            }
-
                             current_session = Some(CurrentSession {
                                 is_youtube: new_app_name.to_lowercase().contains("youtube"),
                                 app_name: new_app_name,
@@ -2031,6 +2130,7 @@ pub fn run() {
                                 category_override: None,
                                 needs_review: false,
                                 db_id: None,
+                                override_written: false,
                             });
                         } else {
                             current_session = None;

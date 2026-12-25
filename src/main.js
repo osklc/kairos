@@ -146,11 +146,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const scrubbedEmail = email ? email.replace(/\s+/g, '') : null;
 
       // Attach user email as a tag (privacy-first) and capture message
-      if (scrubbedEmail) {
-        Sentry.configureScope(scope => { scope.setTag('user_email', scrubbedEmail); });
-      }
-
-      Sentry.captureMessage(`[User BugReport] ${scrubbedDesc}`);
+      sendBtn.disabled = true;
+      Sentry.withScope(scope => {
+        if (scrubbedEmail) {
+          scope.setTag('user_email', scrubbedEmail);
+        }
+        Sentry.captureMessage(`[User BugReport] ${scrubbedDesc}`);
+      });
 
       // Send to backend Sentry hook (Rust) as well for server-side correlation
       await invoke('send_manual_bug_report', { description: scrubbedDesc, email: scrubbedEmail });
@@ -160,6 +162,8 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       console.error('Failed to send manual bug report', e);
       showToast(translate('bugReport.failed'), 'error');
+    } finally {
+      sendBtn.disabled = false;
     }
   });
 });
@@ -205,13 +209,32 @@ function shouldForceUpdateFailure() {
   }
 }
 
+function openExternalUrl(url) {
+  const opener = window.__TAURI__?.opener;
+  if (opener && typeof opener.openUrl === "function") {
+    opener.openUrl(url).catch(() => {
+      window.open(url, "_blank", "noopener");
+    });
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
 function setUpdateStatus(message, isError = false) {
   const statusEl = document.getElementById("update-status");
   if (!statusEl) return;
 
   if (isError) {
     const linkText = translate("update.downloadManually") || "Download Manually";
-    statusEl.innerHTML = `${escapeHtml(message)} <a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="color: var(--accent-color); text-decoration: underline; margin-left: 6px; font-weight: 600;">${escapeHtml(linkText)}</a>`;
+    const releaseUrl = "https://github.com/osklc/kairos/releases/latest";
+    statusEl.innerHTML = `${escapeHtml(message)} <a href="${releaseUrl}" class="manual-download-link" style="color: var(--accent-color); text-decoration: underline; margin-left: 6px; font-weight: 600;">${escapeHtml(linkText)}</a>`;
+    const linkEl = statusEl.querySelector(".manual-download-link");
+    if (linkEl) {
+      linkEl.addEventListener("click", (e) => {
+        e.preventDefault();
+        openExternalUrl(releaseUrl);
+      });
+    }
   } else {
     statusEl.textContent = message;
   }
@@ -294,7 +317,33 @@ function formatDuration(totalSeconds) {
 
 // ── Daily Screen Time Goal Logic ──
 const DAILY_GOAL_STORAGE_KEY = "screen-time-daily-goal";
-let dailyGoalNotifiedToday = false;
+let dailyGoalNotifiedDate = "";
+let isFetchingSummary = false;
+let lastActiveWindowApp = "";
+let lastPendingReviewsSignature = "";
+let pomoAutoPauseTimer = null;
+let pomoAutoPausePendingApp = null;
+
+function clearPomoAutoPauseTimer() {
+  if (pomoAutoPauseTimer) {
+    clearTimeout(pomoAutoPauseTimer);
+    pomoAutoPauseTimer = null;
+  }
+  pomoAutoPausePendingApp = null;
+}
+
+function updateActiveWindowBadge(appName) {
+  const activeCatBadgeEl = document.getElementById("active-window-category-badge");
+  if (!activeCatBadgeEl) return;
+  if (!appName) {
+    activeCatBadgeEl.style.display = "none";
+    return;
+  }
+  const cat = appCategoryMap.get(appName) || "uncategorized";
+  activeCatBadgeEl.className = `live-cat-badge cat-${cat}`;
+  activeCatBadgeEl.textContent = translate(`categories.${cat}`);
+  activeCatBadgeEl.style.display = "inline-flex";
+}
 
 function loadDailyGoalSettings() {
   try {
@@ -324,16 +373,17 @@ function saveDailyGoalSettings(settings) {
 }
 
 function checkDailyGoalNotification(goal, currentSeconds, totalGoalSeconds) {
-  if (!goal.notifyOnExceed || dailyGoalNotifiedToday) return;
+  const todayStr = getTodayKey();
+  if (!goal.notifyOnExceed || dailyGoalNotifiedDate === todayStr) return;
 
-  const todayKey = `daily_goal_notified_${getTodayKey()}`;
+  const todayKey = `daily_goal_notified_${todayStr}`;
   if (localStorage.getItem(todayKey)) {
-    dailyGoalNotifiedToday = true;
+    dailyGoalNotifiedDate = todayStr;
     return;
   }
 
   if (currentSeconds >= totalGoalSeconds && totalGoalSeconds > 0) {
-    dailyGoalNotifiedToday = true;
+    dailyGoalNotifiedDate = todayStr;
     localStorage.setItem(todayKey, "true");
 
     const title = translate("goal.notificationTitle");
@@ -722,7 +772,12 @@ async function fetchAndRenderPendingReviews() {
 
   try {
     const reviews = await invoke("get_pending_reviews");
-    if (!reviews || reviews.length === 0) {
+    const visibleReviews = (reviews || []).slice(0, 5);
+    const sig = `${activeLanguage}:${JSON.stringify(visibleReviews)}`;
+    if (sig === lastPendingReviewsSignature) return;
+    lastPendingReviewsSignature = sig;
+
+    if (visibleReviews.length === 0) {
       bannerEl.style.display = "none";
       listEl.innerHTML = "";
       return;
@@ -731,7 +786,7 @@ async function fetchAndRenderPendingReviews() {
     bannerEl.style.display = "block";
     listEl.innerHTML = "";
 
-    reviews.slice(0, 5).forEach(rev => {
+    visibleReviews.forEach(rev => {
       const row = document.createElement("div");
       row.className = "pending-review-row";
 
@@ -767,6 +822,7 @@ async function fetchAndRenderPendingReviews() {
         btn.addEventListener("click", async () => {
           try {
             await invoke("resolve_review", { id: rev.id, category: c.cat });
+            lastPendingReviewsSignature = "";
             await fetchAndRenderSummary();
             if (typeof renderDailyPieChart === "function") {
               renderDailyPieChart();
@@ -806,6 +862,8 @@ async function fetchAndRenderStreaks() {
 }
 
 async function fetchAndRenderSummary() {
+  if (isFetchingSummary) return;
+
   const statTotalEl = document.getElementById("stat-total-time");
   const statProdEl = document.getElementById("stat-productive-time");
   const statBreakEl = document.getElementById("stat-break-count");
@@ -814,6 +872,7 @@ async function fetchAndRenderSummary() {
 
   if (!statTotalEl || !statProdEl || !statBreakEl || !statLongestEl || !statDistEl) return;
 
+  isFetchingSummary = true;
   try {
     const summary = await invoke("get_today_summary");
     lastTodaySummary = summary;
@@ -834,6 +893,8 @@ async function fetchAndRenderSummary() {
     fetchAndRenderPendingReviews();
   } catch (err) {
     console.error("Failed to fetch summary:", err);
+  } finally {
+    isFetchingSummary = false;
   }
 }
 
@@ -846,16 +907,15 @@ function updateMementoMoriWidget() {
   if (!timeEl || !barEl) return;
 
   const now = new Date();
-  const startOfDay = new Date(now);
-  startOfDay.setHours(0, 0, 0, 0);
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
 
   const timeSinceStartMs = now - startOfDay;
-  const totalMsInDay = 24 * 60 * 60 * 1000;
+  const totalMsInDay = Math.max(1, endOfDay - startOfDay);
   // Use elapsed-day percentage so at day start the bar is 0% (not 100% showing 24h left)
   const percentageElapsed = Math.max(0, Math.min(100, (timeSinceStartMs / totalMsInDay) * 100));
 
-  const endOfDay = new Date(startOfDay.getTime() + totalMsInDay - 1);
-  const timeLeftMs = endOfDay - now;
+  const timeLeftMs = Math.max(0, endOfDay - now);
   const hoursLeft = Math.floor(timeLeftMs / (1000 * 60 * 60));
   const minutesLeft = Math.floor((timeLeftMs % (1000 * 60 * 60)) / (1000 * 60));
 
@@ -980,6 +1040,7 @@ function renderSettingsAppCategories() {
         app.category = newCategory;
         appCategoryMap.set(app.app_name, newCategory);
         dotEl.className = `app-category-dot cat-${newCategory}`;
+        updateActiveWindowBadge(lastActiveWindowApp);
         fetchAndRenderSummary();
         renderDailyPieChart();
         fetchAndRenderAppUsage();
@@ -1087,6 +1148,10 @@ function updateAppUsageStatCards() {
 function renderAppUsageList() {
   const containerEl = document.getElementById("app-usage-list-container");
   if (!containerEl) return;
+
+  if (containerEl.contains(document.activeElement) && document.activeElement.tagName === "SELECT") {
+    return;
+  }
 
   containerEl.innerHTML = "";
 
@@ -1197,6 +1262,7 @@ function renderAppUsageList() {
           await invoke("set_app_category", { appName: item.app_name, category: newCat });
           item.category = newCat;
           appCategoryMap.set(item.app_name, newCat);
+          updateActiveWindowBadge(lastActiveWindowApp);
 
           // Update this item's styling directly
           selectEl.className = `app-cat-select cat-${newCat}`;
@@ -1254,13 +1320,15 @@ async function fetchAndRenderAppUsage() {
 let dailyChart = null;
 let dailyEnergyTotalChart = null;
 let dailyPieChart = null;
-let lastDailyStatsJson = "";
+let lastDailyStatsSignature = "";
+let lastEnergyStatsSignature = "";
+let lastPieStatsSignature = "";
 
 let screenTimePeriod = "daily";
 let energyPeriod = "daily";
 let categoryPeriod = "daily";
 
-async function fetchAndRenderDailyStats() {
+async function fetchAndRenderDailyStats(forceRecreate = false) {
   const canvas = document.getElementById("daily-chart");
   if (!canvas) return;
 
@@ -1285,7 +1353,6 @@ async function fetchAndRenderDailyStats() {
     } else {
       stats = await invoke("get_daily_stats");
     }
-    const statsJson = JSON.stringify(stats);
 
     const labels = stats.map(s => s.day);
     const data = stats.map(s => s.total_seconds / 3600); // hours
@@ -1298,6 +1365,11 @@ async function fetchAndRenderDailyStats() {
 
     const emptyDiv = document.getElementById("daily-chart-empty");
     if (!data || data.length === 0 || data.every(v => v === 0)) {
+      if (dailyChart) {
+        dailyChart.destroy();
+        dailyChart = null;
+      }
+      lastDailyStatsSignature = "";
       canvas.style.display = "none";
       if (emptyDiv) emptyDiv.style.display = "flex";
       return;
@@ -1306,7 +1378,17 @@ async function fetchAndRenderDailyStats() {
       if (emptyDiv) emptyDiv.style.display = "none";
     }
 
-    // Always recreate chart to ensure colors update with theme
+    const signature = JSON.stringify({ labels, data });
+    if (!forceRecreate && dailyChart) {
+      if (signature !== lastDailyStatsSignature) {
+        dailyChart.data.labels = labels;
+        dailyChart.data.datasets[0].data = data;
+        dailyChart.update("none");
+        lastDailyStatsSignature = signature;
+      }
+      return;
+    }
+
     if (dailyChart) {
       dailyChart.destroy();
       dailyChart = null;
@@ -1372,6 +1454,7 @@ async function fetchAndRenderDailyStats() {
         }
       }
     });
+    lastDailyStatsSignature = signature;
   } catch (err) {
     console.error("Failed to fetch daily stats:", err);
   }
@@ -1379,7 +1462,7 @@ async function fetchAndRenderDailyStats() {
 
 
 
-function renderDailyEnergyTotalChart() {
+function renderDailyEnergyTotalChart(forceRecreate = false) {
   const canvas = document.getElementById("daily-energy-total-chart");
   if (!canvas) return;
 
@@ -1387,6 +1470,11 @@ function renderDailyEnergyTotalChart() {
     const labels = [];
     const data = [];
     const now = new Date();
+
+    const readStoredKwh = (key) => {
+      const val = parseFloat(localStorage.getItem(key) || "0");
+      return Number.isFinite(val) ? val : 0;
+    };
 
     if (energyPeriod === "weekly") {
       const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0, Sunday = 6
@@ -1399,7 +1487,7 @@ function renderDailyEnergyTotalChart() {
           tempDate.setDate(startOfWeek.getDate() + d);
           const dayKey = `${tempDate.getFullYear()}-${String(tempDate.getMonth() + 1).padStart(2, "0")}-${String(tempDate.getDate()).padStart(2, "0")}`;
           const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-          weekTotal += parseFloat(localStorage.getItem(storageKey) || "0");
+          weekTotal += readStoredKwh(storageKey);
         }
         const endOfWeek = new Date(startOfWeek);
         endOfWeek.setDate(startOfWeek.getDate() + 6);
@@ -1420,7 +1508,7 @@ function renderDailyEnergyTotalChart() {
         for (let d = 1; d <= daysInMonth; d++) {
           const dayKey = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
           const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-          monthTotal += parseFloat(localStorage.getItem(storageKey) || "0");
+          monthTotal += readStoredKwh(storageKey);
         }
         const monthLabel = activeLang === "tr" ? monthNamesTr[month] : monthNamesEn[month];
         labels.push(`${monthLabel} ${year}`);
@@ -1432,15 +1520,17 @@ function renderDailyEnergyTotalChart() {
       if (startInput && endInput) {
         const start = new Date(startInput + "T00:00:00");
         const end = new Date(endInput + "T00:00:00");
-        const dayDiff = Math.round((end - start) / (1000 * 60 * 60 * 24));
-        for (let i = 0; i <= dayDiff; i++) {
-          const d = new Date(start);
-          d.setDate(d.getDate() + i);
-          const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-          const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-          const kwh = parseFloat(localStorage.getItem(storageKey) || "0");
-          labels.push(dayKey);
-          data.push(kwh);
+        if (start <= end) {
+          const dayDiff = Math.min(3660, Math.round((end - start) / (1000 * 60 * 60 * 24)));
+          for (let i = 0; i <= dayDiff; i++) {
+            const d = new Date(start);
+            d.setDate(d.getDate() + i);
+            const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+            const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
+            const kwh = readStoredKwh(storageKey);
+            labels.push(dayKey);
+            data.push(kwh);
+          }
         }
       }
     } else {
@@ -1450,7 +1540,7 @@ function renderDailyEnergyTotalChart() {
         d.setDate(d.getDate() - i);
         const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
         const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-        const kwh = parseFloat(localStorage.getItem(storageKey) || "0");
+        const kwh = readStoredKwh(storageKey);
         labels.push(dayKey);
         data.push(kwh);
       }
@@ -1475,12 +1565,28 @@ function renderDailyEnergyTotalChart() {
     }
 
     if (finalData.length === 0) {
+      if (dailyEnergyTotalChart) {
+        dailyEnergyTotalChart.destroy();
+        dailyEnergyTotalChart = null;
+      }
+      lastEnergyStatsSignature = "";
       canvas.style.display = "none";
       if (emptyDiv) emptyDiv.style.display = "flex";
       return;
     } else {
       canvas.style.display = "block";
       if (emptyDiv) emptyDiv.style.display = "none";
+    }
+
+    const signature = JSON.stringify({ finalLabels, finalData });
+    if (!forceRecreate && dailyEnergyTotalChart) {
+      if (signature !== lastEnergyStatsSignature) {
+        dailyEnergyTotalChart.data.labels = finalLabels;
+        dailyEnergyTotalChart.data.datasets[0].data = finalData;
+        dailyEnergyTotalChart.update("none");
+        lastEnergyStatsSignature = signature;
+      }
+      return;
     }
 
     if (dailyEnergyTotalChart) {
@@ -1540,12 +1646,13 @@ function renderDailyEnergyTotalChart() {
         }
       }
     });
+    lastEnergyStatsSignature = signature;
   } catch (err) {
     console.error("Failed to render daily energy total chart:", err);
   }
 }
 
-async function renderDailyPieChart() {
+async function renderDailyPieChart(forceRecreate = false) {
   const canvas = document.getElementById("daily-pie-chart");
   if (!canvas) return;
 
@@ -1597,12 +1704,35 @@ async function renderDailyPieChart() {
 
     const emptyDiv = document.getElementById("daily-pie-empty");
     if (totalSeconds === 0) {
+      if (dailyPieChart) {
+        dailyPieChart.destroy();
+        dailyPieChart = null;
+      }
+      lastPieStatsSignature = "";
       canvas.style.display = "none";
       if (emptyDiv) emptyDiv.style.display = "flex";
       return;
     } else {
       canvas.style.display = "block";
       if (emptyDiv) emptyDiv.style.display = "none";
+    }
+
+    const labels = [
+      translate("daily.productive"),
+      translate("daily.distracting"),
+      translate("daily.neutral")
+    ];
+    const pieData = [prodSeconds, distSeconds, neutralSeconds];
+    const signature = JSON.stringify({ labels, pieData });
+
+    if (!forceRecreate && dailyPieChart) {
+      if (signature !== lastPieStatsSignature) {
+        dailyPieChart.data.labels = labels;
+        dailyPieChart.data.datasets[0].data = pieData;
+        dailyPieChart.update("none");
+        lastPieStatsSignature = signature;
+      }
+      return;
     }
 
     if (dailyPieChart) {
@@ -1614,13 +1744,9 @@ async function renderDailyPieChart() {
     dailyPieChart = new Chart(ctx, {
       type: 'doughnut',
       data: {
-        labels: [
-          translate("daily.productive"),
-          translate("daily.distracting"),
-          translate("daily.neutral")
-        ],
+        labels,
         datasets: [{
-          data: [prodSeconds, distSeconds, neutralSeconds],
+          data: pieData,
           backgroundColor: colors,
           borderColor: [
             'rgba(76, 175, 80, 1)',
@@ -1659,6 +1785,7 @@ async function renderDailyPieChart() {
         }
       }
     });
+    lastPieStatsSignature = signature;
   } catch (err) {
     console.error("Failed to render daily pie chart:", err);
   }
@@ -1733,13 +1860,20 @@ function setLanguage(languageCode, pageTitleEl, pageTitleKeys, currentDateEl) {
   localStorage.setItem(LANGUAGE_STORAGE_KEY, languageCode);
 
   // Refresh dynamic content
+  lastPendingReviewsSignature = "";
   fetchAndRenderSummary();
   fetchAndRenderAppUsage();
   updateMementoMoriWidget();
   updatePomodoroUI();
+  updateEnergyUI();
+  updateActiveWindowBadge(lastActiveWindowApp);
+  fetchAndRenderDailyStats(true);
+  renderDailyEnergyTotalChart(true);
+  renderDailyPieChart(true);
   if (typeof window._renderTodos === "function") window._renderTodos();
   if (document.querySelector("#page-settings")?.classList.contains("active")) {
     loadAppCategories();
+    populateAppLimitSelect();
     renderAppLimitsList();
   }
   if (document.querySelector("#page-eco")?.classList.contains("active")) {
@@ -1762,9 +1896,9 @@ function setTheme(theme, themeButtons) {
   });
 
   // Re-render charts to pick up new theme colors
-  fetchAndRenderDailyStats();
-  renderDailyEnergyTotalChart();
-  renderDailyPieChart();
+  fetchAndRenderDailyStats(true);
+  renderDailyEnergyTotalChart(true);
+  renderDailyPieChart(true);
 
   // Recreate energy chart with new theme colors
   if (energyState.chart) {
@@ -1867,9 +2001,12 @@ function renderEnergyModeButtons() {
 
 function addDailyKWh(kwhAmount) {
   try {
+    const delta = Number(kwhAmount);
+    if (!Number.isFinite(delta) || delta < 0) return;
     const key = ENERGY_STORAGE_PREFIX + getTodayKey();
-    const raw = localStorage.getItem(key);
-    const total = (raw ? parseFloat(raw) : 0) + kwhAmount;
+    const raw = parseFloat(localStorage.getItem(key) || "0");
+    const current = Number.isFinite(raw) ? raw : 0;
+    const total = current + delta;
     localStorage.setItem(key, String(total));
   } catch { }
 }
@@ -1877,8 +2014,8 @@ function addDailyKWh(kwhAmount) {
 function loadTodayTotalKWh() {
   try {
     const key = ENERGY_STORAGE_PREFIX + getTodayKey();
-    const raw = localStorage.getItem(key);
-    return raw ? parseFloat(raw) : 0;
+    const raw = parseFloat(localStorage.getItem(key) || "0");
+    return Number.isFinite(raw) ? raw : 0;
   } catch {
     return 0;
   }
@@ -1981,7 +2118,7 @@ function updateEnergyUI() {
   if (lastEl) lastEl.textContent = energyState.lastTimestamp ? new Date(energyState.lastTimestamp * 1000).toLocaleTimeString() : "—";
   if (sourceEl) {
     let displaySource = energyState.lastSource || "—";
-    if (energyState.deviceType === "Laptop") {
+    if (energyState.lastSource === "battery-sensor") {
       displaySource = translate("energy.sourceBattery");
     } else {
       displaySource = translate("energy.sourceEstimation");
@@ -2029,7 +2166,7 @@ function onPowerUsagePayload(payload) {
   }
 
   if (energyState.lastTimestamp <= 0 || timestamp > energyState.lastTimestamp) {
-    addDailyKWh((avgWatts * intervalSeconds) / 3600000);
+    addDailyKWh((instantWatts * intervalSeconds) / 3600000);
   }
 
   energyState.avgWatts = avgWatts;
@@ -2081,6 +2218,11 @@ function getEcoEnergyData(period = ecoPeriod) {
   let totalKwh = 0;
   let dayCount = 1;
 
+  const readStoredKwh = (key) => {
+    const val = parseFloat(localStorage.getItem(key) || "0");
+    return Number.isFinite(val) ? val : 0;
+  };
+
   if (period === "weekly") {
     dayCount = 7;
     for (let i = 6; i >= 0; i--) {
@@ -2088,7 +2230,7 @@ function getEcoEnergyData(period = ecoPeriod) {
       d.setDate(d.getDate() - i);
       const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-      totalKwh += parseFloat(localStorage.getItem(storageKey) || "0");
+      totalKwh += readStoredKwh(storageKey);
     }
   } else if (period === "monthly") {
     dayCount = 30;
@@ -2097,7 +2239,7 @@ function getEcoEnergyData(period = ecoPeriod) {
       d.setDate(d.getDate() - i);
       const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-      totalKwh += parseFloat(localStorage.getItem(storageKey) || "0");
+      totalKwh += readStoredKwh(storageKey);
     }
   } else if (period === "custom") {
     const startInput = document.getElementById("eco-start-date")?.value;
@@ -2105,14 +2247,16 @@ function getEcoEnergyData(period = ecoPeriod) {
     if (startInput && endInput) {
       const start = new Date(startInput + "T00:00:00");
       const end = new Date(endInput + "T00:00:00");
-      const dayDiff = Math.max(0, Math.round((end - start) / (1000 * 60 * 60 * 24)));
-      dayCount = dayDiff + 1;
-      for (let i = 0; i <= dayDiff; i++) {
-        const d = new Date(start);
-        d.setDate(d.getDate() + i);
-        const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-        const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
-        totalKwh += parseFloat(localStorage.getItem(storageKey) || "0");
+      if (start <= end) {
+        const dayDiff = Math.min(3660, Math.round((end - start) / (1000 * 60 * 60 * 24)));
+        dayCount = dayDiff + 1;
+        for (let i = 0; i <= dayDiff; i++) {
+          const d = new Date(start);
+          d.setDate(d.getDate() + i);
+          const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          const storageKey = ENERGY_STORAGE_PREFIX + dayKey;
+          totalKwh += readStoredKwh(storageKey);
+        }
       }
     }
   } else {
@@ -2291,39 +2435,41 @@ function copyReceiptToClipboard() {
   else if (ecoPeriod === "monthly") periodName = translate("eco.periodMonthly") || "Aylık";
   else if (ecoPeriod === "custom") periodName = translate("eco.periodCustom") || "Özel";
 
-  const receiptHeader = translate("eco.receiptHeader") || "TÜKETİM FİŞİ";
-  const equivTitle = translate("eco.equivTitle") || "SOMUT KARŞILIKLAR";
+  const receiptHeader = translate("eco.receiptHeader");
+  const receiptSub = translate("eco.receiptSub");
+  const equivTitle = translate("eco.equivTitle");
+  const totalLabel = translate("eco.totalLabel");
+  const dailyAvgLabel = translate("eco.dailyAvgLabel");
 
   const lines = [
     "====================================",
     `          ${receiptHeader}`,
-    `         KAIROS ECO AUDIT`,
+    `         ${receiptSub}`,
     "====================================",
-    `Tarih / Date : ${dateStr}`,
-    `Fiş / ID     : #ECO-${year}-${month}${day}`,
-    `Dönem / Range: ${periodName} (${dayCount} gün)`,
+    `${dateStr}  |  #ECO-${year}-${month}${day}`,
+    `${periodName} (${dayCount} ${translate("overview.streakDays")})`,
     "------------------------------------",
-    `TOPLAM TÜKETİM : ${totalKwh.toFixed(3)} kWh`,
+    `${totalLabel}: ${totalKwh.toFixed(3)} kWh`,
   ];
 
   if (dayCount > 1) {
-    lines.push(`GÜNLÜK ORTALAMA: ${dailyAvgKwh.toFixed(3)} kWh/gün`);
+    lines.push(`${dailyAvgLabel} ${dailyAvgKwh.toFixed(3)} kWh`);
   }
 
   lines.push(
     "------------------------------------",
     `${equivTitle}:`,
-    `• Su / Water       : ~${equiv.waterLiters} L`,
-    `• Karbon / CO₂     : ~${equiv.carbonKg} kg CO₂ (${equiv.treeDays} ağaç-günü)`,
-    `• Telefon Şarjı    : ~${equiv.phones} tam şarj`,
-    `• 10W LED Ampul    : ~${equiv.ledHours} saat`,
-    `• Çamaşır Makinesi : ~${equiv.laundry} devir`,
-    `• Elektrikli Araç  : ~${equiv.evKm} km yol`,
-    `• Hane Tüketim Payı: ~%${equiv.household}`,
-    `• Su Isıtıcı Kettle: ~${equiv.kettle} kez`,
+    `• ${translate("eco.water").replace("{val}", equiv.waterLiters)}`,
+    `• ${translate("eco.carbon").replace("{val}", equiv.carbonKg).replace("{treeVal}", equiv.treeDays)}`,
+    `• ${translate("eco.phones").replace("{val}", equiv.phones)}`,
+    `• ${translate("eco.ledBulb").replace("{val}", equiv.ledHours)}`,
+    `• ${translate("eco.laundry").replace("{val}", equiv.laundry)}`,
+    `• ${translate("eco.ev").replace("{val}", equiv.evKm)}`,
+    `• ${translate("eco.household").replace("{val}", equiv.household)}`,
+    `• ${translate("eco.kettle").replace("{val}", equiv.kettle)}`,
     "------------------------------------",
-    `[ ${dailyAvgKwh <= 2.0 ? (translate("eco.stampChampion") || "TASARRUF ŞAMPİYONU") : (translate("eco.stampEco") || "ÇEVRE DOSTU")} ]`,
-    translate("eco.thankYou") || "DOĞAYI KORUDUĞUNUZ İÇİN TEŞEKKÜR EDERİZ",
+    `[ ${dailyAvgKwh <= 2.0 ? translate("eco.stampChampion") : translate("eco.stampEco")} ]`,
+    translate("eco.thankYou"),
     "===================================="
   );
 
@@ -2341,6 +2487,16 @@ function copyReceiptToClipboard() {
   });
 }
 
+function getDurationForMode(mode) {
+  if (mode === "shortBreak") {
+    return pomodoroState.settings.shortBreakDuration * 60;
+  }
+  if (mode === "longBreak") {
+    return pomodoroState.settings.longBreakDuration * 60;
+  }
+  return pomodoroState.settings.focusDuration * 60;
+}
+
 function loadPomodoroSettings() {
   try {
     const saved = localStorage.getItem(POMO_SETTINGS_KEY);
@@ -2350,7 +2506,7 @@ function loadPomodoroSettings() {
   } catch { /* use defaults */ }
 
   if (!pomodoroState.isRunning && !pomodoroState.isPaused) {
-    pomodoroState.totalDuration = pomodoroState.settings.focusDuration * 60;
+    pomodoroState.totalDuration = getDurationForMode(pomodoroState.mode);
     pomodoroState.timeRemaining = pomodoroState.totalDuration;
   }
   if (typeof pomoSounds?.setMasterVolume === "function") {
@@ -2589,16 +2745,19 @@ function startPomodoro() {
 
   pomodoroState.intervalId = setInterval(() => {
     const nowMs = Date.now();
+    const deltaMs = nowMs - pomodoroState.lastTickMs;
     // Drift guard: if system slept / suspended for >15s, auto-pause instead of losing timer accuracy
-    if (pomodoroState.lastTickMs > 0 && nowMs - pomodoroState.lastTickMs > 15000) {
+    if (pomodoroState.lastTickMs > 0 && deltaMs > 15000) {
       pomodoroState.lastTickMs = nowMs;
       pausePomodoro();
       showToast(translate("pomodoro.sleepPausedToast"), "info", 5000);
       return;
     }
-    pomodoroState.lastTickMs = nowMs;
 
-    pomodoroState.timeRemaining--;
+    const deltaSec = Math.floor(deltaMs / 1000);
+    if (deltaSec <= 0) return;
+    pomodoroState.lastTickMs += deltaSec * 1000;
+    pomodoroState.timeRemaining = Math.max(0, pomodoroState.timeRemaining - deltaSec);
 
     if (pomodoroState.timeRemaining <= 0) {
       clearInterval(pomodoroState.intervalId);
@@ -2616,6 +2775,7 @@ function startPomodoro() {
 }
 
 function pausePomodoro() {
+  clearPomoAutoPauseTimer();
   if (!pomodoroState.isRunning || pomodoroState.isPaused) return;
   pomodoroState.isPaused = true;
   clearInterval(pomodoroState.intervalId);
@@ -2638,6 +2798,7 @@ function skipPomodoroBreak() {
 }
 
 function resetPomodoro() {
+  clearPomoAutoPauseTimer();
   clearInterval(pomodoroState.intervalId);
   pomodoroState.intervalId = null;
   pomodoroState.isRunning = false;
@@ -2731,9 +2892,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!activePage) return;
     const pageId = activePage.id;
 
-    if (pageId === "page-overview") {
-      fetchAndRenderSummary();
-    } else if (pageId === "page-apps") {
+    if (pageId === "page-apps") {
       fetchAndRenderAppUsage();
     } else if (pageId === "page-energy") {
       updateEnergyUI();
@@ -3001,7 +3160,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   try {
     const savedTodos = localStorage.getItem("todos");
     if (savedTodos) {
-      todos = JSON.parse(savedTodos);
+      const parsed = JSON.parse(savedTodos);
+      if (Array.isArray(parsed)) todos = parsed;
     }
   } catch (e) {
     console.error("Failed to load todos", e);
@@ -3117,8 +3277,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   const stoicCooldownMap = new Map();
-  let pomoAutoPauseTimer = null;
-  let pomoAutoPausePendingApp = null;
 
   function isAppDistracting(appName) {
     const cat = appCategoryMap.get(appName);
@@ -3158,6 +3316,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   listen("active_window", (event) => {
     const app = event.payload.app_name;
     const title = event.payload.title;
+    lastActiveWindowApp = app;
+    if (event.payload.category) {
+      appCategoryMap.set(app, event.payload.category);
+    }
+
     const activeWindowDisplayEl = document.getElementById("active-window-display");
     if (activeWindowDisplayEl) {
       activeWindowDisplayEl.removeAttribute("data-i18n");
@@ -3168,13 +3331,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       }
     }
 
-    const activeCatBadgeEl = document.getElementById("active-window-category-badge");
-    if (activeCatBadgeEl) {
-      const cat = appCategoryMap.get(app) || "uncategorized";
-      activeCatBadgeEl.className = `live-cat-badge cat-${cat}`;
-      activeCatBadgeEl.textContent = translate(`categories.${cat}`);
-      activeCatBadgeEl.style.display = "inline-flex";
-    }
+    updateActiveWindowBadge(app);
 
     const distracting = isAppDistracting(app);
 
@@ -3313,17 +3470,23 @@ window.addEventListener("DOMContentLoaded", async () => {
       const isDisabled = localStorage.getItem(DISABLE_PROMPT_KEY) === "true";
       if (isDisabled) return;
 
-      askQueue.push(event.payload.app_name);
+      const appName = event.payload?.app_name;
+      if (!appName || appName === currentAskApp || askQueue.includes(appName)) return;
+
+      askQueue.push(appName);
       processAskQueue();
     });
 
     document.querySelectorAll(".notification-buttons button[data-cat]").forEach(btn => {
       btn.addEventListener("click", async () => {
         const category = btn.getAttribute("data-cat");
+        const targetApp = currentAskApp;
         try {
-          await invoke("set_app_category", { appName: currentAskApp, category });
-          appCategoryMap.set(currentAskApp, category);
+          await invoke("set_app_category", { appName: targetApp, category });
+          appCategoryMap.set(targetApp, category);
+          updateActiveWindowBadge(lastActiveWindowApp);
           categoryModal.style.display = "none";
+          currentAskApp = "";
           isModalOpen = false;
           fetchAndRenderSummary();
           fetchAndRenderAppUsage();
@@ -3341,6 +3504,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (skipBtn) {
       skipBtn.addEventListener("click", () => {
         categoryModal.style.display = "none";
+        currentAskApp = "";
         isModalOpen = false;
         processAskQueue();
       });
@@ -3467,7 +3631,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         // Update timer if not running
         if (!pomodoroState.isRunning && !pomodoroState.isPaused) {
-          pomodoroState.totalDuration = fDur * 60;
+          pomodoroState.totalDuration = getDurationForMode(pomodoroState.mode);
           pomodoroState.timeRemaining = pomodoroState.totalDuration;
           updatePomodoroUI();
         }
@@ -3615,8 +3779,9 @@ function fadeInSound(soundKey) {
 
   const now = track.ctx.currentTime;
   const targetGain = track.volume / 100;
+  const startGain = Math.max(0, Math.min(1, track.gainNode.gain.value));
   track.gainNode.gain.cancelScheduledValues(now);
-  track.gainNode.gain.setValueAtTime(0, now);
+  track.gainNode.gain.setValueAtTime(startGain, now);
   track.gainNode.gain.linearRampToValueAtTime(targetGain, now + FADE_DURATION / 1000);
 
   track.audio.play().catch(err => console.error("Play error:", err));
@@ -3635,6 +3800,10 @@ function fadeOutSound(soundKey) {
     track.fadeTimer = null;
   }
 
+  track.playing = false;
+  updateSoundTrackUI(soundKey);
+  scheduleSoundSave();
+
   const now = track.ctx.currentTime;
   track.gainNode.gain.cancelScheduledValues(now);
   track.gainNode.gain.setValueAtTime(track.gainNode.gain.value, now);
@@ -3642,10 +3811,9 @@ function fadeOutSound(soundKey) {
 
   track.fadeTimer = setTimeout(() => {
     track.fadeTimer = null;
-    track.audio.pause();
-    track.playing = false;
-    updateSoundTrackUI(soundKey);
-    scheduleSoundSave();
+    if (!track.playing) {
+      track.audio.pause();
+    }
   }, FADE_DURATION);
 }
 
@@ -3655,6 +3823,7 @@ function setSoundVolume(soundKey, vol) {
 
   if (track.gainNode && track.playing) {
     const now = track.ctx.currentTime;
+    track.gainNode.gain.cancelScheduledValues(now);
     track.gainNode.gain.setValueAtTime(track.gainNode.gain.value, now);
     track.gainNode.gain.linearRampToValueAtTime(vol / 100, now + 0.1);
   }
@@ -3735,13 +3904,9 @@ function startVisualizer() {
   const bufferLength = globalAnalyser.frequencyBinCount;
   const dataArray = new Uint8Array(bufferLength);
 
-  // Set canvas size
-  const resize = () => {
-    canvas.width = canvas.offsetWidth;
-    canvas.height = canvas.offsetHeight;
-  };
-  window.addEventListener("resize", resize);
-  resize();
+  // Set initial canvas size (draw loop handles subsequent resizes)
+  canvas.width = canvas.offsetWidth;
+  canvas.height = canvas.offsetHeight;
 
   const draw = () => {
     visualizerAnimationId = requestAnimationFrame(draw);
@@ -3796,7 +3961,9 @@ async function showUpdateModal(newVersion) {
 
   if (!modal || !versionSpan || !installButton || !skipButton) return;
 
-  versionSpan.textContent = `v${newVersion}`;
+  versionSpan.textContent = `v${String(newVersion).replace(/^v/i, "")}`;
+  installButton.textContent = translate("update.install") || "Install & Restart";
+  installButton.disabled = false;
   if (errorDiv) {
     errorDiv.style.display = "none";
     errorDiv.innerHTML = "";
@@ -3816,14 +3983,22 @@ async function showUpdateModal(newVersion) {
     } catch (e) {
       const errorMessage = String(e);
       console.error("Update installation failed:", errorMessage);
-      installButton.textContent = "Failed";
+      installButton.textContent = translate("update.failed") || "Update failed.";
       installButton.disabled = false;
       // Show detailed error in console for debugging
       setUpdateStatus(`Update failed: ${errorMessage}`, true);
 
       if (errorDiv) {
         const linkText = translate("update.downloadManually") || "Download Manually";
-        errorDiv.innerHTML = `${escapeHtml(translate("update.failed") || "Update failed.")}<br><span style="display:block; margin-top:6px; word-break: break-word; overflow-wrap: anywhere; color: var(--text-muted);">${escapeHtml(errorMessage)}</span><a href="https://github.com/osklc/kairos/releases/latest" target="_blank" style="display:inline-block; margin-top:8px; color: var(--accent-color); text-decoration: underline; font-weight: 600;">${escapeHtml(linkText)}</a>`;
+        const releaseUrl = "https://github.com/osklc/kairos/releases/latest";
+        errorDiv.innerHTML = `${escapeHtml(translate("update.failed") || "Update failed.")}<br><span style="display:block; margin-top:6px; word-break: break-word; overflow-wrap: anywhere; color: var(--text-muted);">${escapeHtml(errorMessage)}</span><a href="${releaseUrl}" class="manual-download-link" style="display:inline-block; margin-top:8px; color: var(--accent-color); text-decoration: underline; font-weight: 600;">${escapeHtml(linkText)}</a>`;
+        const linkEl = errorDiv.querySelector(".manual-download-link");
+        if (linkEl) {
+          linkEl.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            openExternalUrl(releaseUrl);
+          });
+        }
         errorDiv.style.display = "block";
       }
     }
@@ -3915,7 +4090,7 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
         b.classList.remove("active");
         b.setAttribute("aria-pressed", "false");
       });
-      const target = e.target;
+      const target = e.currentTarget;
       target.classList.add("active");
       target.setAttribute("aria-pressed", "true");
 
@@ -3961,7 +4136,7 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
         b.classList.remove("active");
         b.setAttribute("aria-pressed", "false");
       });
-      const target = e.target;
+      const target = e.currentTarget;
       target.classList.add("active");
       target.setAttribute("aria-pressed", "true");
 
@@ -4007,7 +4182,7 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
         b.classList.remove("active");
         b.setAttribute("aria-pressed", "false");
       });
-      const target = e.target;
+      const target = e.currentTarget;
       target.classList.add("active");
       target.setAttribute("aria-pressed", "true");
 
@@ -4055,7 +4230,7 @@ document.getElementById("export-json-btn")?.addEventListener("click", () => hand
         b.classList.remove("active");
         b.setAttribute("aria-pressed", "false");
       });
-      const target = e.target;
+      const target = e.currentTarget;
       target.classList.add("active");
       target.setAttribute("aria-pressed", "true");
 
